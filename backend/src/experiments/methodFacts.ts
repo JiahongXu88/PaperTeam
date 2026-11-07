@@ -200,6 +200,9 @@ export interface ParameterClaim {
   number: ParsedNumber;
   /** 句中提到的配置 / 变体标签（规范形） */
   sentenceLower: string;
+  /** 论断在 sentenceLower 中的起止位置（配置标签就近绑定用） */
+  start: number;
+  end: number;
 }
 
 const SYMBOL_SOURCE = String.raw`(?<![A-Za-z0-9_\\${GREEK_CHARS}])([${GREEK_CHARS}]|[A-Za-z]{1,8})(_(?:\{[^{}]{1,24}\}|[A-Za-z0-9]))?`;
@@ -226,12 +229,12 @@ export function extractParameterClaims(texts: readonly AuditText[], registered: 
         if (!parameterLike(symbol, registered)) continue;
         if (insideScript(text, match.index ?? 0)) continue;
         const number = parseScientificNumber(match[3]!);
-        if (number !== null) claims.push({ ...base, symbol, number });
+        if (number !== null) claims.push({ ...base, symbol, number, start: match.index ?? 0, end: (match.index ?? 0) + match[0].length });
       }
       for (const [alias, regex] of nameRegexes) {
         for (const match of text.matchAll(regex)) {
           const number = parseScientificNumber(match[1]!);
-          if (number !== null) claims.push({ ...base, symbol: alias, number });
+          if (number !== null) claims.push({ ...base, symbol: alias, number, start: match.index ?? 0, end: (match.index ?? 0) + match[0].length });
         }
       }
     }
@@ -245,6 +248,8 @@ export type MentionClass = "asserted_current" | "negated" | "historical" | "othe
 
 const NEGATION_BEFORE = /(去掉|去除|移除|删除|删去|取消|摒弃|舍弃|不再使用|不再采用|不再包含|不再含有|不使用|未使用|不采用|未采用|没有使用|没有采用|不含|不包含|未包含|不设|未设|无需|没有|无|\b(?:without|removing|removed|remove|dropping|dropped|eliminating|omitting|no))\s*(?:了|掉)?\s*(?:原有|原先|旧版|此前|先前)?\s*(?:的)?\s*(?:the|a|any)?\s*$/i;
 const NEGATION_AFTER = /^\s*(?:已|已经|被|已被|均已|现已)?\s*(?:去掉|去除|移除|删除|删去|取消|弃用|舍弃|关闭|禁用)|^\s*(?:is|was|has been|have been|were|are)?\s*(?:removed|dropped|eliminated|disabled|omitted|not used)/i;
+// 「X 组件已从当前方法中移除，…」：中间隔着类别词与「从…中」；只在动词收句时成立（「X 已从候选中移除低置信目标」是 X 在起作用，不算否定）
+const NEGATION_AFTER_FROM = /^\s*(?:组件|模块|机制|步骤|约束|部分)?\s*(?:已|已经|现已|均已)\s*(?:被)?\s*从[^，,。；;]{1,12}?(?:中|里)\s*(?:被)?\s*(?:去掉|去除|移除|删除|删去|取消|弃用|舍弃)\s*(?:了)?\s*(?=[，,。；;）)]|$)/;
 const HISTORICAL = /(旧版|早期版本|此前版本|先前版本|原版本|上一版|曾经|曾使用|曾采用|曾包含|以前|previous(?:ly)?\s+version|earlier\s+version|originally|formerly|legacy|prior\s+version)/i;
 const PROPOSAL = /(未来|今后|后续工作|拟(?:议|采用|引入|在|将)|计划|将来|展望|有待|可进一步|可以进一步|future\s+work|in\s+future|we\s+plan|could\s+be\s+explored|will\s+explore)/i;
 const UNCERTAIN = /(不确定|尚不清楚|是否采用|是否使用|未知|待确认|unclear|unknown|to\s+be\s+confirmed)/i;
@@ -258,7 +263,8 @@ function relatedWorkFile(file: string): boolean {
 }
 
 export function classifyMention(sentence: string, index: number, length: number, file: string): MentionClass {
-  if (NEGATION_BEFORE.test(sentence.slice(Math.max(0, index - 16), index)) || NEGATION_AFTER.test(sentence.slice(index + length, index + length + 12))) {
+  const following = sentence.slice(index + length);
+  if (NEGATION_BEFORE.test(sentence.slice(Math.max(0, index - 16), index)) || NEGATION_AFTER.test(following.slice(0, 12)) || NEGATION_AFTER_FROM.test(following)) {
     return HISTORICAL.test(sentence) ? "historical" : "negated";
   }
   if (HISTORICAL.test(sentence)) return "historical";
@@ -321,6 +327,22 @@ function normalizeLabel(label: string): string {
   return label.toLowerCase().replace(/\\_/g, "_").replace(/\s+/g, "");
 }
 
+/**
+ * 论断所属的配置标签（只认事实表 scope 中登记过的标签）：紧随论断的括注「k=…（cfg-a）」优先，
+ * 否则取句中位于论断之前、距离最近的标签；都没有 → null（交回整句是否点名的旧规则）。
+ */
+function boundScopeLabel(claim: ParameterClaim, labels: readonly string[]): string | null {
+  const after = claim.sentenceLower.slice(claim.end);
+  const immediate = labels.find((label) => new RegExp(`^[\\s$}]*[（(]\\s*${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`).test(after));
+  if (immediate !== undefined) return immediate;
+  let best: { label: string; at: number } | null = null;
+  for (const label of labels) {
+    const at = claim.sentenceLower.lastIndexOf(label, claim.start - 1);
+    if (at >= 0 && at + label.length <= claim.start && (best === null || at > best.at)) best = { label, at };
+  }
+  return best?.label ?? null;
+}
+
 function factSymbols(fact: MethodFact): string[] {
   return [fact.subject, ...fact.aliases].map((entry) => canonicalSymbol(entry)).filter((entry) => entry !== "");
 }
@@ -362,14 +384,26 @@ export function auditMethodFacts(texts: readonly AuditText[], state: MethodFactS
   const nameAliases = parameters.flatMap((fact) => fact.aliases);
   const metricKeys = new Set((options.metricKeys ?? []).map((key) => key.toLowerCase()));
   const stated = authorStatedPairs(options.researchIdea);
+  const scopeLabels = [...new Set(facts.flatMap((fact) => fact.scope).map(normalizeLabel).filter((label) => label !== ""))];
 
   for (const claim of extractParameterClaims(texts, registered, nameAliases)) {
     if (metricKeys.has(claim.symbol.toLowerCase()) && !registered.has(claim.symbol)) continue;
     result.checkedParameters += 1;
     let candidates = parameters.filter((fact) => factSymbols(fact).some((symbol) => sameSymbol(symbol, claim.symbol)) || fact.aliases.includes(claim.symbol));
     if (candidates.length > 0) {
+      const bound = boundScopeLabel(claim, scopeLabels);
+      const boundFacts = bound === null ? [] : candidates.filter((fact) => fact.scope.some((label) => normalizeLabel(label) === bound));
+      if (bound !== null && boundFacts.length === 0 && candidates.every((fact) => fact.scope.length > 0)) {
+        // 论断绑定的配置不在任何同符号事实的适用范围内：作者只确认了其他配置的取值，不得借用（不按配置名推断）
+        result.findings.push({
+          findingId: findingId("METHOD_PARAM_CONFLICT", claim.file, claim.symbol, claim.quote, claim.number.value), code: "METHOD_PARAM_CONFLICT", severity: "major", authorDecisionRequired: false,
+          file: claim.file, line: claim.line, quote: claim.quote, subject: claim.symbol, claimedValue: claim.number.value, claimedText: claim.number.raw, factId: candidates[0]!.factId,
+          detail: `参数 ${claim.symbol}=${claim.number.raw} 写给了配置 ${bound}，但作者确认的 ${claim.symbol} 只适用 ${candidates.map((fact) => `${fact.valueText ?? fact.value}（${fact.scope.join("、")}）`).join(" / ")}；${bound} 的 ${claim.symbol} 作者未给出，不得由其他配置或配置名推断；来源 ${candidates[0]!.sourceLocator}`,
+        });
+        continue;
+      }
       // 句中点名了某个配置 / 变体：只在这些范围内核对（「cfg-b 的 k=6」不得由 cfg-a 的 k=12 支撑，反之亦然）
-      const scoped = candidates.filter((fact) => fact.scope.some((label) => claim.sentenceLower.replace(/\s+/g, "").includes(normalizeLabel(label))));
+      const scoped = boundFacts.length > 0 ? boundFacts : candidates.filter((fact) => fact.scope.some((label) => claim.sentenceLower.replace(/\s+/g, "").includes(normalizeLabel(label))));
       if (scoped.length > 0) candidates = scoped;
       const hit = candidates.find((fact) => numberMatchesFact(claim.number, { value: fact.value!, ...(fact.unit !== undefined ? { unit: fact.unit } : {}) }));
       if (hit !== undefined) {

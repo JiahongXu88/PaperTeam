@@ -181,3 +181,43 @@ describe("M17.2.1 revision patch guard", () => {
     expect(guard(old, `${old}此外语言更流畅。`)).toEqual([]);
   });
 });
+
+describe("M17.2.3 parameter scope binding and removal phrasing (real-run regressions, synthetic values)", () => {
+  // μ 只对 cfg-a 确认；cfg-b 的 μ 作者未给出——不得借用 cfg-a 的值，也不得按配置名推断
+  const SCOPED: MethodFactInput[] = [
+    { factKind: "parameter", subject: "k", valueText: "12", scope: ["cfg-a"], sourceLocator: "author:form" },
+    { factKind: "parameter", subject: "k", valueText: "6", scope: ["cfg-b"], sourceLocator: "author:form" },
+    { factKind: "parameter", subject: "μ", aliases: ["\\mu"], valueText: "0.4", scope: ["cfg-a"], sourceLocator: "author:form" },
+    { factKind: "parameter", subject: "γ", valueText: "0.9", sourceLocator: "author:form" },
+    { factKind: "parameter", subject: "w", valueText: "3", scope: ["arm_a"], sourceLocator: "author:form" },
+  ];
+  const sheet = buildMethodFactSheet({ sheetId: "mfs-0001", version: 1, createdAt: "2026-01-01T00:00:00Z", facts: SCOPED, researchIdea: IDEA });
+  const state = evaluateMethodFactState({ sheet, pointerHash: sheet.contentHash, researchIdea: IDEA });
+  const scopedCodes = (content: string) => auditMethodFacts([{ file: "sections/method.tex", content }], state, { stage: "review", researchIdea: IDEA }).findings.map((finding) => finding.code);
+
+  it("a value confirmed for one configuration does not support the same symbol written for another", () => {
+    expect(scopedCodes("主设定 cfg-a 取 $k=12$、$\\mu=0.4$；消融 cfg-b 取 $k=6$、$\\mu=0.4$。")).toEqual(["METHOD_PARAM_CONFLICT"]);
+    expect(scopedCodes("对比主设定（cfg-a，$k=12$、$\\mu=0.4$）与消融（cfg-b，$k=6$、$\\mu=0.4$）。")).toEqual(["METHOD_PARAM_CONFLICT"]);
+    const finding = auditMethodFacts([{ file: "m.tex", content: "消融 cfg-b 取 $\\mu=0.4$。" }], state, { stage: "review", researchIdea: IDEA }).findings[0]!;
+    expect([finding.severity, finding.detail.includes("cfg-b"), finding.detail.includes("作者未给出")]).toEqual(["major", true, true]);
+  });
+  it("legal scoped statements still pass (parenthetical labels, nearest preceding label, unlabeled, unscoped facts, escaped underscores)", () => {
+    expect(scopedCodes("主设定 cfg-a 取 $k=12$、$\\mu=0.4$；消融 cfg-b 取 $k=6$，其 $\\mu$ 未给出。")).toEqual([]);
+    expect(scopedCodes("时间对比：$k=12$（cfg-a）与 $k=6$（cfg-b）。")).toEqual([]);
+    expect(scopedCodes("消融组 cfg-b 将 $k$ 缩短为 $k{=}6$，主设定 cfg-a 保持 $k=12$。")).toEqual([]);
+    expect(scopedCodes("窗口对比（$k=6$ 与 $k=12$）差异很小。")).toEqual([]);
+    expect(scopedCodes("消融 cfg-b 同样取 $\\gamma=0.9$。")).toEqual([]);
+    expect(scopedCodes("配置 arm\\_a 取 $w=3$。")).toEqual([]);
+  });
+  it("the patch guard rejects a revision that newly extends a scoped value to another configuration", () => {
+    const guard = (before: string, after: string) => methodFactPatchViolations({ file: "sections/method.tex", before, after, state, researchIdea: IDEA }).map((violation) => violation.code);
+    expect(guard("消融 cfg-b 取 $k=6$。", "消融 cfg-b 取 $k=6$、$\\mu=0.4$。")).toEqual(["METHOD_FACT_CONFLICT"]);
+  });
+  it("'component has been removed from the current method' is a removal statement, not an assertion", () => {
+    expect(classifyMention("邻域门控组件已从当前方法中移除，仅作历史说明。", 0, 4, "m.tex")).toBe("negated");
+    expect(codes("早期版本曾包含邻域门控，该邻域门控组件已从当前方法中去掉。")).toEqual([]);
+    expect(codes("邻域门控组件已从当前方法中移除，仅作历史说明，不得写成当前组成。")).toEqual([]);
+    // 动词后接宾语：门控在起作用
+    expect(codes("本方法中邻域门控已从候选中移除低置信目标。")).toEqual(["METHOD_COMPONENT_CONFLICT"]);
+  });
+});

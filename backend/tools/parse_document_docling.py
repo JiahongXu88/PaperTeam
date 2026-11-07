@@ -45,6 +45,9 @@ PIPELINE_LOGGER = "docling.pipeline.standard_pdf_pipeline"
 # 每 CPU_BEAT_INTERVAL 秒检查一次本进程 CPU 时间；期间确实消耗了 >= CPU_BEAT_MIN_SECONDS 的 CPU
 # 才发 working 进度。挂起（等网络 / 死锁）不耗 CPU → 不发心跳 → Node 侧无进展上限照常触发；
 # 失控循环由 Node 侧单篇总时长上限兜底。
+# 启动期（import docling / torch，三千余个模块）在磁盘 / 内存争用下可达数分钟且多为 I/O 等待、CPU 很低：
+# 期间「已加载模块数」在增长也算推进（真正挂起既不耗 CPU 也不加载新模块）。M17.2.3 真实运行中
+# 心跳只在 import 之后才启动，4 篇 PDF 因此在 import 阶段被 300s 无进展上限误杀（最后进度：尚无进度）。
 CPU_BEAT_INTERVAL = 30.0
 CPU_BEAT_MIN_SECONDS = 5.0
 
@@ -123,15 +126,18 @@ def install_progress_hook():
 
 
 def start_cpu_heartbeat():
-    """后台守护线程：进程 CPU 时间确实推进时发 working 进度（见 CPU_BEAT_* 注释）。"""
+    """后台守护线程：进程 CPU 时间确实推进、或启动期仍在加载新模块时发 working 进度（见 CPU_BEAT_* 注释）。"""
     def beat():
         last = time.process_time()
+        last_modules = len(sys.modules)
         while True:
             time.sleep(CPU_BEAT_INTERVAL)
             now = time.process_time()
-            if now - last >= CPU_BEAT_MIN_SECONDS:
-                emit_progress("working", cpuSeconds=round(now - last, 1))
+            modules = len(sys.modules)
+            if now - last >= CPU_BEAT_MIN_SECONDS or modules > last_modules:
+                emit_progress("working", cpuSeconds=round(now - last, 1), importedModules=modules - last_modules)
             last = now
+            last_modules = modules
 
     threading.Thread(target=beat, name="paperteam-cpu-heartbeat", daemon=True).start()
 
@@ -225,6 +231,9 @@ def main() -> int:
         return 2
     pdf_path = positional[0]
 
+    # 首个进度与存活心跳必须早于 docling import：import 本身可达数分钟（见 CPU_BEAT_* 注释）
+    emit_progress("starting")
+    start_cpu_heartbeat()
     try:
         from docling.document_converter import DocumentConverter, PdfFormatOption
         from docling.datamodel.base_models import InputFormat
@@ -267,7 +276,6 @@ def convert(pdf_path, figures_dir, formulas):
     started = time.monotonic()
     emit_progress("loading")
     install_progress_hook()
-    start_cpu_heartbeat()
     converter = DocumentConverter(
         format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=pipeline_options)}
     )

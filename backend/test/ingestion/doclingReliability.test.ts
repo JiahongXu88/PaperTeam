@@ -281,15 +281,20 @@ describe("M17.2.2 DoclingParser 模型资源预检与 warmup", () => {
 
 describe("M17.2.2 生产解析脚本 CPU 存活心跳（真实 tools/parse_document_docling.py，不需要 docling）", () => {
   /** 载入生产脚本模块，缩短心跳周期，运行 body 秒数，返回 stderr 中的 working 心跳行数 */
-  function beats(body: "busy" | "idle"): number {
+  function beats(body: "busy" | "idle" | "importing"): number {
     const program = [
-      "import importlib.util, sys, time",
+      "import importlib.util, sys, time, types",
       "spec = importlib.util.spec_from_file_location('pt_docling', sys.argv[1])",
       "mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)",
       "mod.CPU_BEAT_INTERVAL = 0.5; mod.CPU_BEAT_MIN_SECONDS = 0.2",
       "mod.start_cpu_heartbeat()",
       "end = time.time() + 3.0",
-      body === "busy" ? "while time.time() < end: sum(i * i for i in range(10000))" : "time.sleep(3.0)",
+      body === "busy"
+        ? "while time.time() < end: sum(i * i for i in range(10000))"
+        : body === "importing"
+          // 启动期：低 CPU 的 I/O 等待，但模块在持续加载（M17.2.3 真实运行中 import 阶段被误杀的形态）
+          ? "for i in range(30): sys.modules['pt_fake_%d' % i] = types.ModuleType('pt_fake_%d' % i); time.sleep(0.1)"
+          : "time.sleep(3.0)",
     ].join("\n");
     const result = spawnSync(pythonCommand(), ["-c", program, defaultDoclingScriptPath()], {
       encoding: "utf8",
@@ -303,5 +308,54 @@ describe("M17.2.2 生产解析脚本 CPU 存活心跳（真实 tools/parse_docum
   it("持续消耗 CPU → 发 working 心跳；挂起（不耗 CPU）→ 不发心跳（无进展上限照常触发）", { timeout: 60_000 }, () => {
     expect(beats("busy")).toBeGreaterThanOrEqual(2);
     expect(beats("idle")).toBe(0);
+  });
+
+  it("M17.2.3 启动期仍在加载模块（低 CPU）→ 发心跳；挂起既不耗 CPU 也不加载模块 → 仍不发", { timeout: 60_000 }, () => {
+    expect(beats("importing")).toBeGreaterThanOrEqual(2);
+    expect(beats("idle")).toBe(0);
+  });
+
+  it("M17.2.3 main()：首个进度与心跳早于 docling import 完成（慢 import 的桩 docling 包）", { timeout: 60_000 }, async () => {
+    const stub = await mkdtemp(join(tmp, "stub-docling-"));
+    const pkg = join(stub, "docling");
+    const datamodel = join(pkg, "datamodel");
+    await import("node:fs/promises").then(({ mkdir }) => mkdir(datamodel, { recursive: true }));
+    await writeFile(join(pkg, "__init__.py"), "", "utf8");
+    await writeFile(join(datamodel, "__init__.py"), "", "utf8");
+    await writeFile(join(datamodel, "base_models.py"), "class InputFormat:\n    PDF = 'pdf'\n", "utf8");
+    await writeFile(join(datamodel, "pipeline_options.py"), "class PdfPipelineOptions:\n    pass\n", "utf8");
+    await writeFile(join(pkg, "document_converter.py"), [
+      "import sys, time, types",
+      "for i in range(30):",
+      "    sys.modules['pt_stub_%d' % i] = types.ModuleType('pt_stub_%d' % i)",
+      "    time.sleep(0.1)",
+      "class DocumentConverter:",
+      "    def __init__(self, *args, **kwargs):",
+      "        raise RuntimeError('stub converter')",
+      "class PdfFormatOption:",
+      "    def __init__(self, *args, **kwargs):",
+      "        pass",
+      "",
+    ].join("\n"), "utf8");
+    const program = [
+      "import importlib.util, sys",
+      "sys.path.insert(0, sys.argv[2])",
+      "spec = importlib.util.spec_from_file_location('pt_docling', sys.argv[1])",
+      "mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)",
+      "mod.CPU_BEAT_INTERVAL = 0.5; mod.CPU_BEAT_MIN_SECONDS = 0.2",
+      "sys.argv = ['parse_document_docling.py', 'missing.pdf']",
+      "sys.exit(mod.main())",
+    ].join("\n");
+    const result = spawnSync(pythonCommand(), ["-c", program, defaultDoclingScriptPath(), stub], {
+      encoding: "utf8",
+      timeout: 30_000,
+      env: { ...process.env, PYTHONIOENCODING: "utf8" },
+    });
+    const phases = result.stderr.split(/\r?\n/).filter((line) => line.startsWith("PAPERTEAM_PROGRESS ")).map((line) => (JSON.parse(line.slice("PAPERTEAM_PROGRESS ".length)) as { phase: string }).phase);
+    expect(phases[0]).toBe("starting");
+    const loading = phases.indexOf("loading");
+    expect(loading).toBeGreaterThan(0);
+    expect(phases.slice(0, loading).filter((phase) => phase === "working").length).toBeGreaterThanOrEqual(2);
+    expect(result.stdout).toContain("parse_failed");
   });
 });
