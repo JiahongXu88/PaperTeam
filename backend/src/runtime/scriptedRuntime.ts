@@ -1258,6 +1258,27 @@ export function createScriptedRuntime(options: ScriptedRuntimeOptions = {}): Scr
       } else if (scope === "review/style/rewrite-check") {
         const ids = [...input.task.matchAll(/--- 条目 (sty-[0-9a-f]+)/g)].map((match) => match[1]);
         output = JSON.stringify({ checks: ids.map((id) => ({ id, verdict: "EQUIVALENT", fluency: "FLUENT", reason: "scripted" })) });
+      } else if (scope === "review/style/paragraph-caveat") {
+        // M17.1C 段落重复限定提案（E2E 夹具）：含「仍只适用于合成夹具」的句子是对前文「只适用于合成夹具」的重复限定 → 提议删去；
+        // 其余段落无合并（merge=null）
+        const blocks = [...input.task.matchAll(/===== 段落 (P\d+)（[^\n]*=====\n([\s\S]*?)\n(?======|$)/g)];
+        output = JSON.stringify({
+          paragraphs: blocks.map((match) => {
+            const text = (match[2] ?? "").trim();
+            const repeat = /[^。]*仍只适用于合成夹具[^。]*。/.exec(text)?.[0];
+            const retain = /[^。]*(?<!仍)只适用于合成夹具[^。]*。/.exec(text)?.[0];
+            return {
+              label: match[1],
+              caveats: [],
+              merge: repeat !== undefined && retain !== undefined
+                ? { claim: "结论的适用范围", retainQuote: retain.replace(/。$/, ""), removeQuotes: [repeat.replace(/。$/, "")], reason: "scripted", after: text.replace(repeat, "") }
+                : null,
+            };
+          }),
+        });
+      } else if (scope === "review/style/paragraph-check") {
+        const ids = [...input.task.matchAll(/--- 条目 (pcv-[0-9a-f]+)/g)].map((match) => match[1]);
+        output = JSON.stringify({ checks: ids.map((id) => ({ id, verdict: "EQUIVALENT", fluency: "FLUENT", lostInformation: [], reason: "scripted" })) });
       } else if (scope.startsWith("review/")) {
         // 轮次计数按项目隔离（E2E 单栈多项目互不串台；无 projectId 时退回全局计数）
         if (projectId !== "") {

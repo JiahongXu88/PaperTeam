@@ -29,6 +29,7 @@ import { createHash } from "node:crypto";
 import { StructuredOutputError } from "../agents/outputParsing.js";
 import { STRONG_MARKERS } from "../quality/claimStrength.js";
 import { extractCitationKeys, extractLatexStructure, extractMathSegments, extractNumericTokens } from "./styleInvariants.js";
+import type { ParagraphCaveatItem } from "./paragraphCaveat.js";
 
 export const ACADEMIC_STYLE_POLICY_VERSION = "academic-style-audit/v1" as const;
 export const ACADEMIC_STYLE_REPORT_SCHEMA = "academic-style-audit-report/v1" as const;
@@ -398,7 +399,7 @@ export function styleProse(latex: string): string {
     .replace(/[{}]/g, "");
 }
 
-function stripBoilerplate(text: string): string {
+export function stripBoilerplate(text: string): string {
   let out = text;
   for (const pattern of BOILERPLATE_PATTERNS) out = out.replace(pattern, " ");
   return out;
@@ -1318,7 +1319,10 @@ export interface StyleRevisionRecord {
   entry: "final" | "draft";
   items: StyleRevisionItem[];
   limits: { maxAutoRewrites: number; semanticCheckCalls: number };
-  calls: { semanticCheck: number; failures: number };
+  /** paragraphPropose / paragraphCheck：M17.1C 段落通道调用数（只在实验开关开启且有候选时出现） */
+  calls: { semanticCheck: number; failures: number; paragraphPropose?: number; paragraphCheck?: number };
+  /** M17.1C：段落级重复限定通道的条目（实验开关开启时才有；与单句 items 分开记录） */
+  paragraphItems?: ParagraphCaveatItem[];
   completedAt: string;
 }
 

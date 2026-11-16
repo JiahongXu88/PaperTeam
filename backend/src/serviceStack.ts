@@ -200,6 +200,9 @@ export interface ServiceStackOptions {
     academicStyleMaxAutoRewrites?: number;
     academicStyleAuditBatchChars?: number;
     academicStyleAuditBatchUnits?: number;
+    /** M17.1C：段落级重复限定合并（实验开关，缺省 off）与每 run 段落候选上限 */
+    academicStyleParagraphCaveat?: "on" | "off";
+    academicStyleParagraphCaveatMaxParagraphs?: number;
     /** M16 工程收口 B：有调用上限时为必需阶段预留额度（缺省 on） */
     stageCallReserve?: "on" | "off";
     /** M15.4.3：CandidateProposer 影子旁路（缺省 off；PAPERTEAM_CANDIDATE_SHADOW） */
@@ -1240,6 +1243,8 @@ export function buildServiceStack(options: ServiceStackOptions): ServiceStack {
         academicStyleMaxAutoRewrites: options.review?.academicStyleMaxAutoRewrites ?? 30,
         academicStyleAuditBatchChars: options.review?.academicStyleAuditBatchChars ?? 0,
         academicStyleAuditBatchUnits: options.review?.academicStyleAuditBatchUnits ?? 6,
+        academicStyleParagraphCaveat: options.review?.academicStyleParagraphCaveat ?? "off",
+        academicStyleParagraphCaveatMaxParagraphs: options.review?.academicStyleParagraphCaveatMaxParagraphs ?? 6,
         stageCallReserve: options.review?.stageCallReserve ?? "on",
         candidateShadow: options.review?.candidateShadow ?? "off",
         revisionTaskPolicy: { ...DEFAULT_REVISION_TASK_POLICY, ...options.review?.revisionTask },

@@ -342,6 +342,8 @@ export async function startBackend(): Promise<void> {
       academicStyleMaxAutoRewrites: config.review.academicStyleMaxAutoRewrites,
       academicStyleAuditBatchChars: config.review.academicStyleAuditBatchChars,
       academicStyleAuditBatchUnits: config.review.academicStyleAuditBatchUnits,
+      academicStyleParagraphCaveat: config.review.academicStyleParagraphCaveat,
+      academicStyleParagraphCaveatMaxParagraphs: config.review.academicStyleParagraphCaveatMaxParagraphs,
       stageCallReserve: config.review.stageCallReserve,
       candidateShadow: config.review.candidateShadow,
       revisionTask: config.review.revisionTask,

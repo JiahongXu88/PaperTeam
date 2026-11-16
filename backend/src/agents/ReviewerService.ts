@@ -64,6 +64,16 @@ import {
   type StyleRewriteCheckItem,
   type StyleSemanticResult,
 } from "../review/academicStyleAudit.js";
+import {
+  buildParagraphCaveatCheckPrompt,
+  buildParagraphCaveatProposalPrompt,
+  parseParagraphCaveatCheckOutput,
+  parseParagraphCaveatProposalOutput,
+  type ParagraphCaveatCheckItem,
+  type ParagraphCaveatProposalInput,
+  type ParagraphCaveatSemanticResult,
+  type ParsedParagraphCaveatProposal,
+} from "../review/paragraphCaveat.js";
 
 export type ReviewMode = "fact" | "academic" | "style";
 
@@ -841,6 +851,81 @@ export class ReviewerService {
     const metaModel = task.metadata?.["model"];
     return {
       verdicts: parseStyleRewriteCheckOutput(parsed, new Set(params.items.map((item) => item.id))),
+      taskId: task.taskId,
+      promptSha256: sha256Hex(prompt),
+      ...(typeof metaModel === "string" ? { model: metaModel } : {}),
+      ...(task.usage !== undefined ? { usage: task.usage as unknown as Record<string, unknown> } : {}),
+    };
+  }
+
+  /**
+   * M17.1C：段落级「同一命题的重复限定」合并提案（一批 ≤ PARAGRAPH_CAVEAT_BATCH 段；全新 sealed 会话）。
+   * 只是**提案**：返回按标签解析的结果；确定性守卫、独立语义复核与提交边界在 workflow 侧。paragraphs 缺失即结构违约（抛出）。
+   */
+  async proposeParagraphCaveats(params: {
+    projectId: string;
+    paragraphs: readonly ParagraphCaveatProposalInput[];
+    paperTitle?: string;
+    sessionLabel: string;
+    signal?: AbortSignal;
+  }): Promise<{ proposals: Map<string, ParsedParagraphCaveatProposal>; taskId: string; promptSha256: string; model?: string; usage?: Record<string, unknown> }> {
+    const prompt = buildParagraphCaveatProposalPrompt({ paragraphs: params.paragraphs, ...(params.paperTitle !== undefined ? { paperTitle: params.paperTitle } : {}) });
+    const task = await this.runtime.runAgent({
+      agentId: this.agentId,
+      ...this.timeoutOverride,
+      signal: params.signal,
+      task: prompt,
+      projectId: params.projectId,
+      sessionKey: `agent:${this.agentId}:paperteam-${params.projectId}--review/style/paragraph-caveat/${params.sessionLabel}`,
+      toolPolicy: "sealed",
+      contextScope: "review/style/paragraph-caveat",
+      language: "zh",
+      metadata: { role: "reviewer", skill: "style-paragraph-caveat", paragraphs: params.paragraphs.length },
+    });
+    if (task.status !== "completed") {
+      throw new AgentRunFailedError(task.error ?? `段落重复限定提案任务以 ${task.status} 状态结束`);
+    }
+    const parsed = extractJsonObject(task.output ?? "", "段落重复限定提案结果", { expectAnyKey: ["paragraphs"] });
+    const metaModel = task.metadata?.["model"];
+    return {
+      proposals: parseParagraphCaveatProposalOutput(parsed, params.paragraphs.map((paragraph) => paragraph.label)),
+      taskId: task.taskId,
+      promptSha256: sha256Hex(prompt),
+      ...(typeof metaModel === "string" ? { model: metaModel } : {}),
+      ...(task.usage !== undefined ? { usage: task.usage as unknown as Record<string, unknown> } : {}),
+    };
+  }
+
+  /**
+   * M17.1C：段落重复限定合并的独立语义复核（只可否决；全新 sealed 会话，不复用提案会话）。
+   * 调用方只把 EQUIVALENT + lostInformation 为空 + FLUENT 视为可落盘。
+   */
+  async checkParagraphCaveats(params: {
+    projectId: string;
+    items: readonly ParagraphCaveatCheckItem[];
+    sessionLabel: string;
+    signal?: AbortSignal;
+  }): Promise<{ verdicts: Map<string, ParagraphCaveatSemanticResult>; taskId: string; promptSha256: string; model?: string; usage?: Record<string, unknown> }> {
+    const prompt = buildParagraphCaveatCheckPrompt(params.items);
+    const task = await this.runtime.runAgent({
+      agentId: this.agentId,
+      ...this.timeoutOverride,
+      signal: params.signal,
+      task: prompt,
+      projectId: params.projectId,
+      sessionKey: `agent:${this.agentId}:paperteam-${params.projectId}--review/style/paragraph-check/${params.sessionLabel}`,
+      toolPolicy: "sealed",
+      contextScope: "review/style/paragraph-check",
+      language: "zh",
+      metadata: { role: "reviewer", skill: "style-paragraph-check", items: params.items.length },
+    });
+    if (task.status !== "completed") {
+      throw new AgentRunFailedError(task.error ?? `段落重复限定复核任务以 ${task.status} 状态结束`);
+    }
+    const parsed = extractJsonObject(task.output ?? "", "段落重复限定复核结果", { expectAnyKey: ["checks"] });
+    const metaModel = task.metadata?.["model"];
+    return {
+      verdicts: parseParagraphCaveatCheckOutput(parsed, new Set(params.items.map((item) => item.id))),
       taskId: task.taskId,
       promptSha256: sha256Hex(prompt),
       ...(typeof metaModel === "string" ? { model: metaModel } : {}),

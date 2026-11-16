@@ -169,6 +169,13 @@ export interface ReviewConfig {
   academicStyleAuditBatchChars: number;
   academicStyleAuditBatchUnits: number;
   /**
+   * M17.1C：段落级「同一命题的重复限定」受控合并（PAPERTEAM_STYLE_PARAGRAPH_CAVEAT，**缺省 off**——实验开关，
+   * 未经作者 / 独立人工评价不作为产品缺省）与每 run 段落候选上限（PAPERTEAM_STYLE_PARAGRAPH_CAVEAT_MAX_PARAGRAPHS，缺省 6）。
+   * 见 docs/research/M17_1C_PARAGRAPH_DEFENSIVE_WRITING_CLOSURE.md。
+   */
+  academicStyleParagraphCaveat: "on" | "off";
+  academicStyleParagraphCaveatMaxParagraphs: number;
+  /**
    * M16 工程收口 B（PAPERTEAM_REVIEW_STAGE_CALL_RESERVE，缺省 on；off = 旧的先到先得）：配置了 run / 任务级调用上限时，
    * 单元论断修复为跨章 / 整稿预留调用额度，单元重试为未开始的单元首审预留。无调用上限时不生效。
    */
@@ -775,6 +782,8 @@ export function loadConfig(source: Record<string, string | undefined> = process.
       academicStyleMaxAutoRewrites: readIntWithFallback(source, "PAPERTEAM_ACADEMIC_STYLE_MAX_AUTO_REWRITES", { default: 30, min: 0, max: 200 }),
       academicStyleAuditBatchChars: readIntWithFallback(source, "PAPERTEAM_ACADEMIC_STYLE_AUDIT_BATCH_CHARS", { default: 0, min: 0, max: 20000 }),
       academicStyleAuditBatchUnits: readIntWithFallback(source, "PAPERTEAM_ACADEMIC_STYLE_AUDIT_BATCH_UNITS", { default: 6, min: 1, max: 20 }),
+      academicStyleParagraphCaveat: source["PAPERTEAM_STYLE_PARAGRAPH_CAVEAT"]?.trim().toLowerCase() === "on" ? "on" : "off",
+      academicStyleParagraphCaveatMaxParagraphs: readIntWithFallback(source, "PAPERTEAM_STYLE_PARAGRAPH_CAVEAT_MAX_PARAGRAPHS", { default: 6, min: 1, max: 30 }),
       stageCallReserve: readOptionalValue(source, "PAPERTEAM_REVIEW_STAGE_CALL_RESERVE")?.trim().toLowerCase() === "off" ? "off" : "on",
       /** M15.4.3：CandidateProposer 影子旁路（缺省 off；off = 零额外模型调用、零产物、零行为差异） */
       candidateShadow: readOptionalValue(source, "PAPERTEAM_CANDIDATE_SHADOW")?.trim().toLowerCase() === "on" ? "on" : "off",

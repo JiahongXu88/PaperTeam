@@ -348,7 +348,23 @@ import {
   type StyleSemanticResult,
 } from "../review/academicStyleAudit.js";
 import { BUDGET_RESERVED_PREFIX, runAcademicStyleAudit, type StyleAuditUnitInput } from "../review/academicStyleAuditRunner.js";
-import { finalizeStyleRevisions, prepareStyleRevisions, styleRewriteCheckItems, type StyleRevisionTarget } from "../review/academicStyleRevision.js";
+import { finalizeStyleRevisions, prepareStyleRevisions, styleRewriteCheckItems, type StyleRevisionCandidate, type StyleRevisionTarget, type StyleRevisionWrite } from "../review/academicStyleRevision.js";
+import {
+  PARAGRAPH_CAVEAT_BATCH,
+  finalizeParagraphCaveat,
+  findParagraphCaveatCandidates,
+  paragraphCaveatAdmission,
+  paragraphCaveatCheckItems,
+  paragraphItemOf,
+  scanParagraphCaveatSignal,
+  screenParagraphCaveatProposals,
+  splitParagraphSpans,
+  type ParagraphCaveatItem,
+  type ParagraphCaveatSemanticResult,
+  type ParagraphCaveatTarget,
+  type ParagraphCaveatWrite,
+  type ParsedParagraphCaveatProposal,
+} from "../review/paragraphCaveat.js";
 import {
   judgeOutcome,
   judgeConvergence,
@@ -657,6 +673,9 @@ export interface WorkflowServices {
     /** M17.1B：短单元批量审查的字符上限（0 = 关闭）与单批单元数上限 */
     academicStyleAuditBatchChars?: number;
     academicStyleAuditBatchUnits?: number;
+    /** M17.1C：段落级重复限定合并（实验开关，缺省 off）与每 run 段落候选上限（缺省 6） */
+    academicStyleParagraphCaveat?: "on" | "off";
+    academicStyleParagraphCaveatMaxParagraphs?: number;
     /** M11.4：existing-paper 分层 gate 策略（Revision Task vs Publication Ready） */
     revisionTaskPolicy: RevisionTaskPolicy;
   };
@@ -1985,6 +2004,10 @@ function reviewRunStageCore(
         styleAuditState: styleAudit.summary.state,
         styleAuditFindings: styleAudit.summary.findings,
         styleAuditAutoEligible: styleAudit.summary.autoEligible,
+        // M17.1C：段落级重复限定候选数（零模型预筛；只在实验开关开启时计算，缺省 off 时不出现）
+        ...(services.review.academicStyleParagraphCaveat === "on"
+          ? { styleParagraphCaveatCandidates: reviewSources.filter((source) => source.root !== true).reduce((sum, source) => sum + splitParagraphSpans(source.content).filter((span) => scanParagraphCaveatSignal(span.text) !== null).length, 0) }
+          : {}),
         // M17.1B：本轮风格审查实际调用数（planner 以 modelCallsUsed − styleAuditCalls 作为复审的必需成本）
         styleAuditCalls: styleAudit.calls,
         // M17.1B：digest = 固定三路审稿（复审成本与本轮相同）；units = 单元增量审稿（复审成本随改动单元变化）
@@ -5716,7 +5739,9 @@ function styleAuditApplyStage(services: WorkflowServices): StageSpec {
       const sourceRevision = await services.revisions.currentRevision(ctx.projectId);
       const report = await services.reviewArtifacts.loadStyleAudit(ctx.projectId, summary.round);
       const maxAutoRewrites = services.review.academicStyleMaxAutoRewrites ?? DEFAULT_STYLE_MAX_AUTO_REWRITES;
-      const calls = { semanticCheck: 0, failures: 0 };
+      const calls: StyleRevisionRecord["calls"] = { semanticCheck: 0, failures: 0 };
+      const paragraphOn = services.review.academicStyleParagraphCaveat === "on";
+      let paragraphItems: ParagraphCaveatItem[] | undefined;
       const finish = async (status: StyleRevisionRecord["status"], items: StyleRevisionRecord["items"], revision?: number): Promise<Record<string, unknown>> => {
         const record: StyleRevisionRecord = {
           schemaVersion: ACADEMIC_STYLE_REVISION_SCHEMA,
@@ -5730,11 +5755,13 @@ function styleAuditApplyStage(services: WorkflowServices): StageSpec {
           items,
           limits: { maxAutoRewrites, semanticCheckCalls: STYLE_SEMANTIC_CHECK_MAX_CALLS },
           calls,
+          ...(paragraphItems !== undefined ? { paragraphItems } : {}),
           completedAt: new Date().toISOString(),
         };
         await services.reviewArtifacts.saveStyleRevision(ctx.projectId, record);
         const count = (state: string): number => items.filter((item) => item.status === state).length;
-        const applied = count("AUTO_FIXED");
+        const paragraphCount = (state: string): number => (paragraphItems ?? []).filter((item) => item.status === state).length;
+        const applied = count("AUTO_FIXED") + paragraphCount("AUTO_FIXED");
         await ctx.emitDomain(
           status === "applied" ? "style_audit.revision_applied" : "style_audit.revision_skipped",
           { status, applied, items: items.length, ...(revision !== undefined ? { revision } : {}) },
@@ -5754,6 +5781,15 @@ function styleAuditApplyStage(services: WorkflowServices): StageSpec {
           anchorLost: count("ANCHOR_LOST"),
           notDispatched: count("NOT_DISPATCHED"),
           semanticCheckCalls: calls.semanticCheck,
+          ...(paragraphItems !== undefined
+            ? {
+                paragraph: {
+                  candidates: paragraphItems.length, applied: paragraphCount("AUTO_FIXED"), kept: paragraphCount("KEPT"), rejected: paragraphCount("REJECTED"),
+                  needsAuthor: paragraphCount("NEEDS_AUTHOR"), skippedBudget: paragraphCount("SKIPPED_BUDGET"), notDispatched: paragraphCount("NOT_DISPATCHED"),
+                  proposeCalls: calls.paragraphPropose ?? 0, checkCalls: calls.paragraphCheck ?? 0,
+                },
+              }
+            : {}),
         };
       };
       if (report === null || report.reviewedRevision !== sourceRevision) {
@@ -5776,6 +5812,11 @@ function styleAuditApplyStage(services: WorkflowServices): StageSpec {
               before: finding.originalQuote, after: finding.proposedRewrite ?? finding.originalQuote, status: "NOT_DISPATCHED", detail,
             }));
           ctx.log(`[style-audit] ${detail}`);
+          if (paragraphOn) {
+            const targets = await paragraphCaveatTargets(services, ctx.projectId, report);
+            const found = findParagraphCaveatCandidates({ targets, occupied: new Map(), maxParagraphs: services.review.academicStyleParagraphCaveatMaxParagraphs ?? DEFAULT_PARAGRAPH_CAVEAT_MAX });
+            paragraphItems = [...found.settled, ...found.candidates.map((candidate) => paragraphItemOf(candidate, "SKIPPED_BUDGET", detail))];
+          }
           return finish("noop", items);
         }
       }
@@ -5839,13 +5880,23 @@ function styleAuditApplyStage(services: WorkflowServices): StageSpec {
         ...(unavailable !== undefined ? { semanticUnavailableReason: unavailable } : {}),
       });
       const items = [...prepared.settled, ...finalized.items];
-      if (finalized.writes.length === 0) {
+      // M17.1C：段落级重复限定合并（实验开关；与单句通道并行但不竞争同一锚点，写入组合后整体再校验）
+      let writes: StyleRevisionWrite[] = finalized.writes;
+      if (paragraphOn) {
+        const channel = await runParagraphCaveatChannel(services, ctx, {
+          report, entry, round: summary.round, calls, singleCandidates: prepared.candidates, singleWrites: finalized.writes, singleItems: finalized.items,
+          ...(outline?.title !== undefined && outline.title !== "" ? { paperTitle: outline.title } : {}),
+        });
+        paragraphItems = channel.items;
+        writes = composeStyleWrites(finalized.writes, channel.writes);
+      }
+      if (writes.length === 0) {
         return finish("noop", items);
       }
       const registry = new ValidatedWriteRegistry();
       const stageStart = await captureWorkspaceState(services, ctx.projectId);
       const bibliographyKeys = (await manuscriptBibliography(services, ctx.projectId)).map((bib) => bib.key);
-      for (const write of finalized.writes) {
+      for (const write of writes) {
         if (write.target.carrier === "abstract") {
           if (outline !== null) {
             outline.abstract = write.after.trim();
@@ -5871,6 +5922,149 @@ function styleAuditApplyStage(services: WorkflowServices): StageSpec {
   };
 }
 
+/** M17.1C：每 run 段落通道候选上限缺省 */
+const DEFAULT_PARAGRAPH_CAVEAT_MAX = 6;
+
+/** M17.1C：段落通道目标 = 单元风格审查全部完成（COMPLETE / REUSED）的章节文件（组装根 / 摘要载体不进入） */
+async function paragraphCaveatTargets(services: WorkflowServices, projectId: string, report: StyleAuditReport): Promise<ParagraphCaveatTarget[]> {
+  const norm = (file: string): string => file.replaceAll("\\", "/");
+  const byFile = new Map<string, StyleAuditReport["units"]>();
+  for (const unit of report.units) byFile.set(norm(unit.file), [...(byFile.get(norm(unit.file)) ?? []), unit]);
+  const files = await collectLatexFiles(services.projects.manuscriptDir(projectId));
+  const targets: ParagraphCaveatTarget[] = [];
+  for (const file of files.allTex) {
+    const path = norm(file.relativePath);
+    const units = byFile.get(path);
+    if (path === "main.tex" || units === undefined || units.length === 0) continue;
+    if (!units.every((unit) => unit.status === "COMPLETE" || unit.status === "REUSED")) continue;
+    targets.push({ target: path, heading: units[0]!.heading, content: file.content });
+  }
+  return targets;
+}
+
+/** M17.1C：单句写入与段落写入组合（段落写入已包含同一目标上的单句改写，并已整体再校验） */
+function composeStyleWrites(single: readonly StyleRevisionWrite[], paragraph: readonly ParagraphCaveatWrite[]): StyleRevisionWrite[] {
+  const out = new Map<string, StyleRevisionWrite>(single.map((write) => [write.target.target, write]));
+  for (const write of paragraph) {
+    out.set(write.target.target, { target: { target: write.target.target, carrier: "file", content: write.target.content }, after: write.after, verdict: write.verdict });
+  }
+  return [...out.values()];
+}
+
+/**
+ * M17.1C：段落级「同一命题的重复限定」通道（实验开关 PAPERTEAM_STYLE_PARAGRAPH_CAVEAT=on；缺省 off 时不会被调用）。
+ * 零模型预筛 → 预算准入（提案批次 + 1 次复核 + Final 复审）→ 提案（sealed，≤3 段 / 次）→ 确定性守卫 → 独立语义复核（只可否决）
+ * → 与单句写入组合后整体再校验。任何不确定 → 保持原文，状态与原因写入 style-revision 记录的 paragraphItems。
+ */
+async function runParagraphCaveatChannel(
+  services: WorkflowServices,
+  ctx: StageRunContext,
+  input: {
+    report: StyleAuditReport;
+    entry: StyleRevisionRecord["entry"];
+    round: number;
+    calls: StyleRevisionRecord["calls"];
+    singleCandidates: readonly StyleRevisionCandidate[];
+    singleWrites: readonly StyleRevisionWrite[];
+    singleItems: readonly StyleRevisionRecord["items"][number][];
+    paperTitle?: string;
+  },
+): Promise<{ items: ParagraphCaveatItem[]; writes: ParagraphCaveatWrite[] }> {
+  const reviewer = services.reviewer as Partial<Pick<ReviewerService, "proposeParagraphCaveats" | "checkParagraphCaveats">>;
+  const targets = await paragraphCaveatTargets(services, ctx.projectId, input.report);
+  const occupied = new Map<string, Array<{ start: number; end: number }>>();
+  for (const candidate of input.singleCandidates) {
+    if (candidate.target.carrier !== "file") continue;
+    occupied.set(candidate.target.target, [...(occupied.get(candidate.target.target) ?? []), { start: candidate.start, end: candidate.end }]);
+  }
+  const found = findParagraphCaveatCandidates({ targets, occupied, maxParagraphs: services.review.academicStyleParagraphCaveatMaxParagraphs ?? DEFAULT_PARAGRAPH_CAVEAT_MAX });
+  if (found.candidates.length === 0) return { items: found.settled, writes: [] };
+  input.calls.paragraphPropose = 0;
+  input.calls.paragraphCheck = 0;
+  // 预算准入：提案批次 + 1 次复核 +（Final 入口）修订后复审；不足 → 全部 SKIPPED_BUDGET，不调用模型
+  const review = ctx.state.stageResults["review.run"] ?? {};
+  const used = typeof review["modelCallsUsed"] === "number" ? review["modelCallsUsed"] : undefined;
+  const reReview = used === undefined ? 0 : Math.max(0, used - (typeof review["styleAuditCalls"] === "number" ? review["styleAuditCalls"] : 0));
+  const snapshot = services.modelBudget?.snapshotSync(ctx.projectId, ctx.runId) ?? null;
+  const { ok: admitted, required, batches } = paragraphCaveatAdmission({
+    candidates: found.candidates.length, entry: input.entry, reReview, exhausted: snapshot !== null && budgetExhausted(snapshot),
+    ...(snapshot?.remainingCalls !== undefined ? { remainingCalls: snapshot.remainingCalls } : {}),
+  });
+  if (!admitted && snapshot !== null) {
+    const detail = `${BUDGET_RESERVED_PREFIX}：剩余 ${snapshot.remainingCalls ?? 0} 次调用，段落通道需 ${required} 次（提案 ${batches} + 复核 1${input.entry === "final" ? ` + 修订后复审 ${reReview}` : ""}）；保持原文`;
+    ctx.log(`[style-audit] ${detail}`);
+    return { items: [...found.settled, ...found.candidates.map((candidate) => paragraphItemOf(candidate, "SKIPPED_BUDGET", detail))], writes: [] };
+  }
+  if (typeof reviewer.proposeParagraphCaveats !== "function" || typeof reviewer.checkParagraphCaveats !== "function") {
+    return { items: [...found.settled, ...found.candidates.map((candidate) => paragraphItemOf(candidate, "NEEDS_AUTHOR", "当前 Reviewer 不支持段落重复限定提案 / 复核调用：保持原文"))], writes: [] };
+  }
+  const proposals = new Map<string, ParsedParagraphCaveatProposal>();
+  const lineage = new Map<string, Partial<ParagraphCaveatItem["lineage"]>>();
+  const failed = new Map<string, string>();
+  for (let offset = 0; offset < found.candidates.length; offset += PARAGRAPH_CAVEAT_BATCH) {
+    const batch = found.candidates.slice(offset, offset + PARAGRAPH_CAVEAT_BATCH);
+    input.calls.paragraphPropose = (input.calls.paragraphPropose ?? 0) + 1;
+    try {
+      const result = await reviewer.proposeParagraphCaveats.call(services.reviewer, {
+        projectId: ctx.projectId,
+        paragraphs: batch.map((candidate, index) => ({ label: `P${index + 1}`, heading: candidate.target.heading, text: candidate.paragraph, signal: candidate.signal })),
+        ...(input.paperTitle !== undefined ? { paperTitle: input.paperTitle } : {}),
+        sessionLabel: `r${input.round}-p${offset / PARAGRAPH_CAVEAT_BATCH + 1}-${randomUUID().slice(0, 8)}`,
+        signal: ctx.signal,
+      });
+      batch.forEach((candidate, index) => {
+        const proposal = result.proposals.get(`P${index + 1}`);
+        if (proposal !== undefined) proposals.set(candidate.id, proposal);
+        lineage.set(candidate.id, { proposalTaskId: result.taskId, proposalPromptSha256: result.promptSha256, ...(result.model !== undefined ? { model: result.model } : {}) });
+      });
+    } catch (error) {
+      if (ctx.signal.aborted) throw error;
+      input.calls.failures += 1;
+      for (const candidate of batch) failed.set(candidate.id, `提案调用失败：${(error instanceof Error ? error.message : String(error)).slice(0, 160)}`);
+    }
+  }
+  const screened = screenParagraphCaveatProposals({ candidates: found.candidates.filter((candidate) => !failed.has(candidate.id)), proposals, lineage: (id) => lineage.get(id) ?? {} });
+  const failedItems = found.candidates.filter((candidate) => failed.has(candidate.id)).map((candidate) => paragraphItemOf(candidate, "NEEDS_AUTHOR", `${failed.get(candidate.id)}：保持原文`));
+  let verdicts: Map<string, ParagraphCaveatSemanticResult> | null = null;
+  let unavailable: string | undefined;
+  if (screened.ready.length > 0) {
+    const current = services.modelBudget?.snapshotSync(ctx.projectId, ctx.runId) ?? null;
+    if (current !== null && (budgetExhausted(current) || current.remainingCalls === 0)) {
+      unavailable = "模型预算不足";
+    } else {
+      input.calls.paragraphCheck = (input.calls.paragraphCheck ?? 0) + 1;
+      try {
+        const result = await reviewer.checkParagraphCaveats.call(services.reviewer, {
+          projectId: ctx.projectId, items: paragraphCaveatCheckItems(screened.ready), sessionLabel: `r${input.round}-${randomUUID().slice(0, 8)}`, signal: ctx.signal,
+        });
+        verdicts = result.verdicts;
+        for (const entry of screened.ready) entry.item.lineage = { ...entry.item.lineage, checkTaskId: result.taskId, checkPromptSha256: result.promptSha256 };
+      } catch (error) {
+        if (ctx.signal.aborted) throw error;
+        input.calls.failures += 1;
+        unavailable = `语义复核调用失败：${(error instanceof Error ? error.message : String(error)).slice(0, 160)}`;
+      }
+    }
+  }
+  // 单句通道在同一目标上的待写入（after + 已落盘条目的锚点）：段落写入在其基础上组合并整体再校验
+  const fixedIds = new Set(input.singleItems.filter((item) => item.status === "AUTO_FIXED").map((item) => item.findingId));
+  const singleWrites = new Map<string, { after: string; anchors: string[] }>();
+  for (const write of input.singleWrites) {
+    if (write.target.carrier !== "file") continue;
+    singleWrites.set(write.target.target, {
+      after: write.after,
+      anchors: input.singleCandidates.filter((candidate) => candidate.target.target === write.target.target && fixedIds.has(candidate.finding.id)).map((candidate) => candidate.matched),
+    });
+  }
+  const finalized = finalizeParagraphCaveat({
+    projectId: ctx.projectId, runId: ctx.runId, ready: screened.ready, verdicts, singleWrites,
+    ...(unavailable !== undefined ? { semanticUnavailableReason: unavailable } : {}),
+  });
+  const items = [...found.settled, ...failedItems, ...screened.settled, ...finalized.items];
+  ctx.log(`[style-audit] 段落重复限定通道：候选 ${found.candidates.length}，提案调用 ${input.calls.paragraphPropose}，复核调用 ${input.calls.paragraphCheck}，落盘 ${items.filter((item) => item.status === "AUTO_FIXED").length}`);
+  return { items, writes: finalized.writes };
+}
+
 /**
  * M17.1 planner 片段：默认风格审查的定点修订（纯函数，只看 state）。每 run 至多一次（无论 applied / noop / stale）；
  * 只有最新 review.run 报告了可自动修订的风格条目时才进入。由 gate 通过分支（Final 前）与 Draft 链（构建前）调用——
@@ -5882,7 +6076,9 @@ function planStyleAuditApply(state: WorkflowState): PlanDecision | null {
   }
   const review = state.stageResults["review.run"] ?? {};
   const eligible = typeof review["styleAuditAutoEligible"] === "number" ? review["styleAuditAutoEligible"] : 0;
-  return eligible > 0 ? { kind: "stage", stageId: "revision.style_audit_apply" } : null;
+  // M17.1C：段落通道只在实验开关开启时由 review.run 记录候选数（缺省 off → 字段不存在 → 行为与 M17.1B 相同）
+  const paragraphCandidates = typeof review["styleParagraphCaveatCandidates"] === "number" ? review["styleParagraphCaveatCandidates"] : 0;
+  return eligible > 0 || paragraphCandidates > 0 ? { kind: "stage", stageId: "revision.style_audit_apply" } : null;
 }
 
 /**
