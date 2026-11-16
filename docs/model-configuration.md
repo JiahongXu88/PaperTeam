@@ -63,6 +63,14 @@ Z.AI 的两种 Key **不能从内容判断**，必须按 Key 类型显式选择 
 - 模型 metadata 驱动：自定义 Provider 在模型目录里声明「支持推理」；
   内置模型由目录携带。
 - 档位在测试连接与任务调用中按模型能力解析（如 GLM-5.3 不支持 off → 最低档）。
+- 自定义 Provider 的推理模型：Test Connection 按真实 Agent Run 的同一缺省档位
+  （medium，模型级覆盖优先）探测，而不是假定 off 可用——部分网关模型不接受
+  off / none，否则会出现「测试失败但真实任务可用」的不一致。
+- OpenAI 兼容网关上的推理模型若同时需要工具调用（PaperTeam 的 Agent 角色会
+  使用工具），优先选 `openai-responses` 协议：已观察到网关在
+  `/chat/completions` 上拒绝「reasoning + function tools」组合。Test Connection
+  只做一次纯文本调用，**通过不代表工具调用兼容**；接入新网关后应再跑一个真实
+  任务确认。
 
 ## 7. Runtime 层相关变量
 

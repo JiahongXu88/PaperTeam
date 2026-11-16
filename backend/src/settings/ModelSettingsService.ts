@@ -35,6 +35,7 @@ import {
 
 import { BusinessError, ModelConfigBusyError, NotFoundError } from "../errors.js";
 import { parseModelSpec } from "../runtime/PiRuntimeAdapter.js";
+import { AGENT_DEFAULT_THINKING_LEVEL, AGENT_MODEL_THINKING_LEVELS } from "../runtime/pi/agentThinkingDefaults.js";
 import { PI_RUNTIME_VERSION } from "../runtime/pi/version.js";
 import type { RuntimeHealth } from "../runtime/types.js";
 import { isImageCapable, resolveVisionModel } from "../vision/capabilities.js";
@@ -671,7 +672,7 @@ export class ModelSettingsService {
           detail: `模型 ${testId}/${modelId} 注册后仍不可见（Runtime 拒绝了该定义）`,
         };
       }
-      return await this.probeModel(runtimeModel, `${testId}/${modelId}`, apiKey, `channel=custom`);
+      return await this.probeModel(runtimeModel, `${testId}/${modelId}`, apiKey, `channel=custom`, { customProvider: true });
     } finally {
       if (registered) {
         this.modelRuntime.unregisterProvider(testId);
@@ -985,7 +986,8 @@ export class ModelSettingsService {
       };
     }
 
-    return this.probeModel(model, spec, apiKey, `channel=${channel}`);
+    const customProvider = (await this.customProviders.load()).some((config) => config.id === provider);
+    return this.probeModel(model, spec, apiKey, `channel=${channel}`, { customProvider });
   }
 
   /**
@@ -998,10 +1000,11 @@ export class ModelSettingsService {
     spec: string,
     apiKey: string | undefined,
     logContext: string,
+    options: { customProvider?: boolean } = {},
   ): Promise<ModelTestResult> {
     const provider = model.provider;
     const modelId = model.id;
-    const reasoning = testConnectionReasoning(model);
+    const reasoning = testConnectionReasoning(model, options.customProvider === true);
 
     const startedAt = Date.now();
     let message: { stopReason?: string; errorMessage?: string };
@@ -1264,11 +1267,19 @@ function isThinkingIncompatError(text: string): boolean {
  *   （GLM-5.3 → low）。这类模型若不显式给档位，Pi 的 zai thinkingFormat
  *   会发送 thinking.type=disabled，服务端 400 拒绝。
  */
-function testConnectionReasoning(model: Model<Api>): ThinkingLevel | undefined {
+function testConnectionReasoning(model: Model<Api>, customProvider = false): ThinkingLevel | undefined {
   if (model.reasoning !== true) {
     return undefined;
   }
   const levels = getSupportedThinkingLevels(model);
+  if (customProvider) {
+    // M17.3：自定义模型没有内置 thinkingLevelMap，「off 可用」只是 Pi 的假定，并非 metadata；
+    // 按真实 Agent Run 的同一档位探测（模型级覆盖 > Pi 缺省 medium），使测试与真实任务一致。
+    const agentLevel = AGENT_MODEL_THINKING_LEVELS[`${model.provider}/${model.id}`] ?? AGENT_DEFAULT_THINKING_LEVEL;
+    if (levels.includes(agentLevel)) {
+      return agentLevel;
+    }
+  }
   if (levels.includes("off")) {
     return undefined;
   }

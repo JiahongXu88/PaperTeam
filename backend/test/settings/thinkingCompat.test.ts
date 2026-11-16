@@ -148,7 +148,7 @@ describe("M13.5 thinking 字段编码（Mock Gateway 请求体断言）", () => 
     expect(captured[0]!.body).not.toHaveProperty("thinking");
   });
 
-  it("reasoning:true（auto）模型：Pi 发送 thinking:{type:\"disabled\"}（根因复现）", async () => {
+  it("reasoning:true（auto）自定义模型：探针按真实 Agent Run 的缺省档位编码（thinking enabled，不再发送 disabled / none）", async () => {
     const { service } = await makeService();
     const result = await service.testCustomProvider({
       provider: providerInput([{ id: "reasoning-model", reasoning: true }]),
@@ -157,8 +157,24 @@ describe("M13.5 thinking 字段编码（Mock Gateway 请求体断言）", () => 
     });
     expect(result.ok).toBe(true);
     expect(captured.length).toBe(1);
-    // 这就是公司网关 500 的机制：字段存在（值是 disabled），路由层即拒绝
-    expect(captured[0]!.body["thinking"]).toEqual({ type: "disabled" });
+    // M17.3：自定义模型没有内置 thinkingLevelMap，「off 可用」只是假定；真实 Agent Run 按 Pi 缺省 medium 编码。
+    // 旧行为（探针发送 disabled / none）在某 OpenAI Responses 推理模型上 400，而真实任务可用——测试与真实任务不一致。
+    const thinking = captured[0]!.body["thinking"] as { type?: string; budget_tokens?: number } | undefined;
+    expect(thinking?.type).toBe("enabled");
+    expect(typeof captured[0]!.body["max_tokens"]).toBe("number");
+    expect(captured[0]!.body["max_tokens"] as number).toBeGreaterThan(thinking?.budget_tokens ?? 0);
+  });
+
+  it("保存后的自定义模型走 testConnection 与 testCustomProvider 同一档位；内置模型行为不变", async () => {
+    const { service, modelRuntime, store } = await makeService();
+    const validated = validateCustomProviderInput(providerInput([{ id: "reasoning-model", reasoning: true }]));
+    await store.save([{ ...validated, id: "tc-gw", updatedAt: new Date().toISOString() }]);
+    await registerStoredCustomProviders(modelRuntime, store);
+    await modelRuntime.login("tc-gw", "api_key", { prompt: async () => MOCK_KEY } as never).catch(() => undefined);
+    const result = await service.testConnection({ model: "tc-gw/reasoning-model", apiKey: MOCK_KEY });
+    expect(result.ok).toBe(true);
+    expect(captured.length).toBe(1);
+    expect((captured[0]!.body["thinking"] as { type?: string } | undefined)?.type).toBe("enabled");
   });
 
   it("reasoning:true + thinkingRequest:\"omit\"：请求体不含 thinking 字段，无 interleaved-thinking beta 头", async () => {

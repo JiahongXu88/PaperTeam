@@ -150,6 +150,7 @@ import {
   estimatePromptTokens,
   estimateSessionContextTokens,
 } from "./pi/contextBudget.js";
+import { AGENT_MODEL_THINKING_LEVELS } from "./pi/agentThinkingDefaults.js";
 import { resolveRoleConfig, type PiRoleConfig, type PiRoleKey } from "./pi/roleConfig.js";
 import { PI_RUNTIME_VERSION } from "./pi/version.js";
 import { resolveSessionKey, sanitizeContextScope } from "./sessionKey.js";
@@ -913,10 +914,7 @@ export class PiRuntimeAdapter implements AgentRuntime {
       // Pi 默认 thinking level 是 medium。GLM-5.3 不支持 disabled；Test
       // Connection 已按模型 metadata 选 low，这里为两个官方 provider slot
       // 设置相同的模型级默认，确保真实 Agent Run 编码为 enabled + low。
-      modelThinkingLevels: {
-        "zai/glm-5.3": "low",
-        "zai-coding-cn/glm-5.3": "low",
-      },
+      modelThinkingLevels: { ...AGENT_MODEL_THINKING_LEVELS },
     });
 
     this.modelRuntime =
