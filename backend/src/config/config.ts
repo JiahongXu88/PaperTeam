@@ -162,6 +162,13 @@ export interface ReviewConfig {
   academicStyleAuditMaxCalls: number;
   academicStyleMaxAutoRewrites: number;
   /**
+   * M17.1B：短单元批量风格审查（PAPERTEAM_ACADEMIC_STYLE_AUDIT_BATCH_CHARS，缺省 0 = 关闭，每单元一次调用；M17.1B 有界实验中批量对预登记可改片段的识别少于逐单元，按冻结规则不作为缺省）与
+   * 单批单元数上限（PAPERTEAM_ACADEMIC_STYLE_AUDIT_BATCH_UNITS，缺省 6）。批内每个单元独立结论、只按自身原文锚定，
+   * 单元结果缺失 / 违约时回退单单元调用。
+   */
+  academicStyleAuditBatchChars: number;
+  academicStyleAuditBatchUnits: number;
+  /**
    * M16 工程收口 B（PAPERTEAM_REVIEW_STAGE_CALL_RESERVE，缺省 on；off = 旧的先到先得）：配置了 run / 任务级调用上限时，
    * 单元论断修复为跨章 / 整稿预留调用额度，单元重试为未开始的单元首审预留。无调用上限时不生效。
    */
@@ -766,6 +773,8 @@ export function loadConfig(source: Record<string, string | undefined> = process.
       academicStyleAudit: readOptionalValue(source, "PAPERTEAM_ACADEMIC_STYLE_AUDIT")?.trim().toLowerCase() === "off" ? "off" : "on",
       academicStyleAuditMaxCalls: readIntWithFallback(source, "PAPERTEAM_ACADEMIC_STYLE_AUDIT_MAX_CALLS", { default: 80, min: 1, max: 1000 }),
       academicStyleMaxAutoRewrites: readIntWithFallback(source, "PAPERTEAM_ACADEMIC_STYLE_MAX_AUTO_REWRITES", { default: 30, min: 0, max: 200 }),
+      academicStyleAuditBatchChars: readIntWithFallback(source, "PAPERTEAM_ACADEMIC_STYLE_AUDIT_BATCH_CHARS", { default: 0, min: 0, max: 20000 }),
+      academicStyleAuditBatchUnits: readIntWithFallback(source, "PAPERTEAM_ACADEMIC_STYLE_AUDIT_BATCH_UNITS", { default: 6, min: 1, max: 20 }),
       stageCallReserve: readOptionalValue(source, "PAPERTEAM_REVIEW_STAGE_CALL_RESERVE")?.trim().toLowerCase() === "off" ? "off" : "on",
       /** M15.4.3：CandidateProposer 影子旁路（缺省 off；off = 零额外模型调用、零产物、零行为差异） */
       candidateShadow: readOptionalValue(source, "PAPERTEAM_CANDIDATE_SHADOW")?.trim().toLowerCase() === "on" ? "on" : "off",

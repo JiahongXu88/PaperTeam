@@ -198,6 +198,8 @@ export interface ServiceStackOptions {
     academicStyleAudit?: "on" | "off";
     academicStyleAuditMaxCalls?: number;
     academicStyleMaxAutoRewrites?: number;
+    academicStyleAuditBatchChars?: number;
+    academicStyleAuditBatchUnits?: number;
     /** M16 工程收口 B：有调用上限时为必需阶段预留额度（缺省 on） */
     stageCallReserve?: "on" | "off";
     /** M15.4.3：CandidateProposer 影子旁路（缺省 off；PAPERTEAM_CANDIDATE_SHADOW） */
@@ -1236,6 +1238,8 @@ export function buildServiceStack(options: ServiceStackOptions): ServiceStack {
         academicStyleAudit: options.review?.academicStyleAudit ?? "on",
         academicStyleAuditMaxCalls: options.review?.academicStyleAuditMaxCalls ?? 80,
         academicStyleMaxAutoRewrites: options.review?.academicStyleMaxAutoRewrites ?? 30,
+        academicStyleAuditBatchChars: options.review?.academicStyleAuditBatchChars ?? 0,
+        academicStyleAuditBatchUnits: options.review?.academicStyleAuditBatchUnits ?? 6,
         stageCallReserve: options.review?.stageCallReserve ?? "on",
         candidateShadow: options.review?.candidateShadow ?? "off",
         revisionTaskPolicy: { ...DEFAULT_REVISION_TASK_POLICY, ...options.review?.revisionTask },

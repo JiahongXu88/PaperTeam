@@ -347,7 +347,7 @@ import {
   type StyleRevisionRecord,
   type StyleSemanticResult,
 } from "../review/academicStyleAudit.js";
-import { runAcademicStyleAudit, type StyleAuditUnitInput } from "../review/academicStyleAuditRunner.js";
+import { BUDGET_RESERVED_PREFIX, runAcademicStyleAudit, type StyleAuditUnitInput } from "../review/academicStyleAuditRunner.js";
 import { finalizeStyleRevisions, prepareStyleRevisions, styleRewriteCheckItems, type StyleRevisionTarget } from "../review/academicStyleRevision.js";
 import {
   judgeOutcome,
@@ -419,7 +419,7 @@ import {
 import type { TargetServices } from "../target/services.js";
 import { writeFileAtomic, writeJsonAtomic } from "../util/atomic.js";
 import { mapWithConcurrency } from "../util/concurrency.js";
-import { BUDGET_RESERVED_REASON, createReviewCallBudget } from "../review/reviewCallBudget.js";
+import { BUDGET_RESERVED_REASON, createReviewCallBudget, estimateStyleAuditReserve } from "../review/reviewCallBudget.js";
 import {
   buildReviewCoveragePlan,
   computeReviewCoverage,
@@ -654,6 +654,9 @@ export interface WorkflowServices {
     academicStyleAudit?: "on" | "off";
     academicStyleAuditMaxCalls?: number;
     academicStyleMaxAutoRewrites?: number;
+    /** M17.1B：短单元批量审查的字符上限（0 = 关闭）与单批单元数上限 */
+    academicStyleAuditBatchChars?: number;
+    academicStyleAuditBatchUnits?: number;
     /** M11.4：existing-paper 分层 gate 策略（Revision Task vs Publication Ready） */
     revisionTaskPolicy: RevisionTaskPolicy;
   };
@@ -744,6 +747,31 @@ function reviewRunStage(services: WorkflowServices): StageSpec {
   return reviewRunStageInner(services, {});
 }
 
+/** M17.1B：本 run 账本已计调用数（无预算账本 / 进程内尚无缓存 → undefined） */
+function ledgerCallCount(services: WorkflowServices, ctx: { projectId: string; runId: string }): number | undefined {
+  return services.modelBudget?.snapshotSync(ctx.projectId, ctx.runId)?.calls;
+}
+
+/**
+ * M17.1B：给模型 stage 的结果附加本次实际消耗的调用数 modelCallsUsed（run 账本前后差；stage 在 run 内串行执行）。
+ * planner 用它作为「同一 stage 再执行一次」的实测成本，判断剩余预算是否足以派发（不足 → 预算耗尽终态，
+ * 而不是在 stage 中途被硬上限拒绝、整个 run 失败）。无账本时不附加。
+ */
+function withModelCallAccounting(services: WorkflowServices, spec: StageSpec): StageSpec {
+  if (!("execute" in spec) || typeof spec.execute !== "function") return spec;
+  const execute = spec.execute.bind(spec);
+  return {
+    ...spec,
+    async execute(ctx) {
+      const before = ledgerCallCount(services, ctx);
+      const result = await execute(ctx);
+      const after = ledgerCallCount(services, ctx);
+      if (after === undefined || result === null || typeof result !== "object" || Array.isArray(result)) return result;
+      return { ...result, modelCallsUsed: Math.max(0, after - (before ?? 0)) };
+    },
+  } as StageSpec;
+}
+
 /**
  * 导入冻结基线（reason=baseline 的最早修订 + 快照文本；M10.3.1 G1/G2 共用）。
  * null = 非导入基线项目 / 快照缺失——累计口径与 claim 适用性审计按中性处理。
@@ -778,6 +806,13 @@ function reviewRunStageInner(
   services: WorkflowServices,
   options: { existingPaper?: boolean; survey?: boolean },
 ): StageSpec {
+  return withModelCallAccounting(services, reviewRunStageCore(services, options));
+}
+
+function reviewRunStageCore(
+  services: WorkflowServices,
+  options: { existingPaper?: boolean; survey?: boolean },
+): StageSpec {
   return {
     id: "review.run",
     description: "Reviewer 三路并行审稿（fact / academic / style）并确定性聚合",
@@ -787,6 +822,7 @@ function reviewRunStageInner(
     timeoutMs: services.stageTimeoutMs * 2, // 三路并行，预算放宽
     retryable: ["transient", "timeout", "runtime_unavailable", "contract_violation"],
     async execute(ctx) {
+      const callsAtReviewStart = ledgerCallCount(services, ctx);
       const digest = await buildManuscriptDigest(services, ctx.projectId);
       // 审稿前固化修订版本：本轮 review 审阅的就是这个不可变修订（幂等提交，
       // 未变化的 manuscript 不产生新修订号）。gate / Finalize 据此对齐。
@@ -1863,6 +1899,8 @@ function reviewRunStageInner(
       // 失败 / 预算不足只降为风格覆盖 PARTIAL / FAILED，不影响学术审稿结果与正文覆盖率）
       const styleAudit = await runStyleAuditForReview(services, ctx, {
         round, revision, coveragePlan, reviewSources, unitMaxChars, language, publishedAssessment,
+        issues: summary.issues,
+        ...(callsAtReviewStart !== undefined ? { callsAtReviewStart } : {}),
         ...(project.title !== "" ? { paperTitle: project.title } : {}),
       });
       summary.styleAudit = styleAudit.summary;
@@ -1947,6 +1985,10 @@ function reviewRunStageInner(
         styleAuditState: styleAudit.summary.state,
         styleAuditFindings: styleAudit.summary.findings,
         styleAuditAutoEligible: styleAudit.summary.autoEligible,
+        // M17.1B：本轮风格审查实际调用数（planner 以 modelCallsUsed − styleAuditCalls 作为复审的必需成本）
+        styleAuditCalls: styleAudit.calls,
+        // M17.1B：digest = 固定三路审稿（复审成本与本轮相同）；units = 单元增量审稿（复审成本随改动单元变化）
+        reviewMode: longDocumentMode ? "units" : "digest",
         // M15.1：shadow 审计摘要（产物 reviews/claim-audit-r{round}.json / citation-audit-r{round}.json）
         ...(claimAuditSummary !== undefined ? { claimAudit: { mode: claimAuditSummary.claimAuditMode, claims: claimAuditSummary.claims.total, verified: claimAuditSummary.claims.verified, verifiedContradicted: claimAuditSummary.claims.byStatus.VERIFIED_CONTRADICTED, notEvaluated: claimAuditSummary.claims.notEvaluated, extractionMissing: claimAuditSummary.units.extractionMissing, crossUnitTasks: claimAuditSummary.crossUnitTasks.total } } : {}),
         ...(citationAuditSummary !== undefined ? { citationAudit: { referenceList: citationAuditSummary.referenceList.source, adequacy: citationAuditSummary.inputAdequacy, matchRate: citationAuditSummary.referenceMatching.matchRate, structure: citationAuditSummary.verdict.structure, authenticity: citationAuditSummary.verdict.authenticity } } : {}),
@@ -3441,6 +3483,13 @@ export async function normalizeManuscriptCitationSyntax(
 }
 
 function revisionReviseStage(
+  services: WorkflowServices,
+  stageId: "revision.revise" | "revision.apply",
+): StageSpec {
+  return withModelCallAccounting(services, revisionReviseStageCore(services, stageId));
+}
+
+function revisionReviseStageCore(
   services: WorkflowServices,
   stageId: "revision.revise" | "revision.apply",
 ): StageSpec {
@@ -5710,6 +5759,26 @@ function styleAuditApplyStage(services: WorkflowServices): StageSpec {
       if (report === null || report.reviewedRevision !== sourceRevision) {
         return finish("stale", []);
       }
+      // M17.1B：风格定点修订产生新修订后必须重走复审（Final 前）——剩余调用不足以完成 1 次语义复核 + 一轮复审时，
+      // 不让建议性的风格修订把已通过 Gate 的 Final 降成未复审的 Draft：条目保持原文，原因可见（NOT_DISPATCHED）。
+      {
+        const snapshot = services.modelBudget?.snapshotSync(ctx.projectId, ctx.runId) ?? null;
+        const review = ctx.state.stageResults["review.run"] ?? {};
+        const used = typeof review["modelCallsUsed"] === "number" ? review["modelCallsUsed"] : undefined;
+        const reReview = used === undefined ? 0 : Math.max(0, used - (typeof review["styleAuditCalls"] === "number" ? review["styleAuditCalls"] : 0));
+        const required = 1 + (entry === "final" ? reReview : 0);
+        if (snapshot !== null && snapshot.remainingCalls !== undefined && snapshot.remainingCalls < required) {
+          const detail = `${BUDGET_RESERVED_PREFIX}：剩余 ${snapshot.remainingCalls} 次调用，风格定点修订需 ${required} 次（语义复核 1${entry === "final" ? ` + 修订后复审 ${reReview}（本轮 review.run 实测）` : ""}）；保持原文，交作者决定`;
+          const items = report.findings
+            .filter((finding) => finding.disposition === "AUTO_REWRITE_ELIGIBLE")
+            .map((finding): StyleRevisionRecord["items"][number] => ({
+              findingId: finding.id, file: finding.file, heading: finding.heading, styleCategory: finding.styleCategory,
+              before: finding.originalQuote, after: finding.proposedRewrite ?? finding.originalQuote, status: "NOT_DISPATCHED", detail,
+            }));
+          ctx.log(`[style-audit] ${detail}`);
+          return finish("noop", items);
+        }
+      }
       const prior = await services.reviewArtifacts.latestStyleRevision(ctx.projectId);
       const attempted = new Set(prior !== null && prior.runId === ctx.runId ? prior.items.map((item) => item.findingId) : []);
       const manuscriptDir = services.projects.manuscriptDir(ctx.projectId);
@@ -7043,6 +7112,8 @@ function planSharedTail(state: WorkflowState, services: WorkflowServices): PlanD
         // 是 bounded loop 的正常终态（PASS / IMPROVED / CONVERGED / REGRESSION）
         ...(outcome !== null && !gatePassed ? { qualityOutcome: outcome } : {}),
         ...(budgetStop !== null ? { modelBudgetExhausted: true } : {}),
+        // M17.1B：剩余调用不足以执行下一个必需模型 stage（按本 run 实测成本）——与耗尽同属预算终态，单独标注
+        ...(budgetStop === null && (budgetShort("review.run") || budgetShort("revision.revise")) ? { modelBudgetInsufficient: true } : {}),
         // M14.7：引用完整性三分（结构化；零引用 Draft 不因 hallucinated=0 被误读为证据充分）
         ...(gateCitations !== null
           ? {
@@ -7126,6 +7197,29 @@ function planSharedTail(state: WorkflowState, services: WorkflowServices): PlanD
           return snapshot !== null && budgetExhausted(snapshot) ? snapshot : null;
         })()
       : null;
+  /**
+   * M17.1B：剩余调用不足以完成「同一 stage 在本 run 上一次的实测成本」→ 与耗尽同样走 overflow / Draft 终态。
+   * M17.2.3 真实运行实录：revision.revise 上次实测 3 次、剩余 2 次仍被派发 → 第 3 次请求在 stage 中途被硬上限拒绝 →
+   * run 失败（无 Draft）。只在有实测且有调用上限时生效；单元模式 review 的复审成本随改动单元变化（增量复用），
+   * 上一轮成本不是可靠的下限，因此 review.run 只对 digest 模式（固定三路）判定。
+   */
+  const remainingCallsForPlan = services.modelBudget?.snapshotSync(state.projectId, state.runId)?.remainingCalls;
+  const observedStageCost = (stageId: "review.run" | "revision.revise"): number | undefined => {
+    const result = state.stageResults[stageId];
+    const used = result?.["modelCallsUsed"];
+    if (typeof used !== "number") return undefined;
+    if (stageId === "review.run") {
+      if (result?.["reviewMode"] !== "digest") return undefined;
+      const style = result?.["styleAuditCalls"];
+      return Math.max(0, used - (typeof style === "number" ? style : 0));
+    }
+    return used;
+  };
+  const budgetShort = (stageId: "review.run" | "revision.revise"): boolean => {
+    if (budgetStop !== null || remainingCallsForPlan === undefined) return false;
+    const cost = observedStageCost(stageId);
+    return cost !== undefined && cost > 0 && remainingCallsForPlan < cost;
+  };
   /** 预算耗尽的收口：未回答 overflow → 问一次；已回答 → Draft 链 */
   const budgetStopPath = (): PlanDecision =>
     overflowAnswered ? draftPath() : { kind: "stage", stageId: "hitl.revision_overflow" };
@@ -7198,7 +7292,7 @@ function planSharedTail(state: WorkflowState, services: WorkflowServices): PlanD
   }
   // 2. review 须新于其消费的 citation
   if (!has("review.run") || reviewIdx < citationIdx) {
-    if (budgetStop !== null) {
+    if (budgetStop !== null || budgetShort("review.run")) {
       // 最后一轮修订未经复审即停（预算优先于「再审一轮」）：条目级
       // revision.validate（确定性）照常执行，终态 summary 如实标注
       return budgetStopPath();
@@ -7325,7 +7419,8 @@ function planSharedTail(state: WorkflowState, services: WorkflowServices): PlanD
         return { kind: "stage", stageId: "evidence.ground_claims" };
       }
       // M14.4 P0-3：模型预算耗尽 → 不再派发修订（优雅降级到 overflow / Draft）
-      if (budgetStop !== null) {
+      // M17.1B：剩余调用低于上次修订实测成本同样不派发（避免 stage 中途被拒导致 run 失败）
+      if (budgetStop !== null || budgetShort("revision.revise")) {
         return budgetStopPath();
       }
       return { kind: "stage", stageId: "revision.revise" };
@@ -13654,6 +13749,13 @@ async function resolveClaimAuditSource(services: WorkflowServices, projectId: st
 
 /** M17.1：每轮风格审查调用上限缺省（含重试；超出的单元如实记 SKIPPED_BUDGET → 覆盖 PARTIAL） */
 const DEFAULT_STYLE_AUDIT_MAX_CALLS = 80;
+/**
+ * M17.1B：短单元批量审查（PAPERTEAM_ACADEMIC_STYLE_AUDIT_BATCH_CHARS / _BATCH_UNITS；字符上限 0 = 关闭批量，
+ * 每单元一次调用，与 M17.1 相同）。缺省关闭：有界真实实验中批量对预登记可改片段的识别少于逐单元（冻结规则），
+ * 见 docs/research/M17_1B_STYLE_EFFECT_AND_BUDGET_CLOSURE.md；预算紧张的部署可显式开启（如 4000 / 6）。
+ */
+const DEFAULT_STYLE_AUDIT_BATCH_CHARS = 0;
+const DEFAULT_STYLE_AUDIT_BATCH_UNITS = 6;
 /** M17.1：每 run 自动风格定点修订条数上限缺省 */
 const DEFAULT_STYLE_MAX_AUTO_REWRITES = 30;
 
@@ -13673,8 +13775,12 @@ async function runStyleAuditForReview(
     language: ManuscriptLanguage | undefined;
     publishedAssessment: boolean;
     paperTitle?: string;
+    /** 本轮已聚合的审稿意见（只用于估计后续硬依赖：非 style 的 critical / major / blocking 目标） */
+    issues: readonly ReviewIssue[];
+    /** review.run 开始时的 run 账本调用数（风格审查前的实测审稿成本 = 当前 − 该值） */
+    callsAtReviewStart?: number;
   },
-): Promise<{ report: StyleAuditReport | null; summary: StyleAuditSummary }> {
+): Promise<{ report: StyleAuditReport | null; summary: StyleAuditSummary; calls: number }> {
   const textByUnitId = new Map<string, string>();
   for (const file of input.reviewSources) {
     for (const span of reviewSourceSpans(file)) {
@@ -13687,7 +13793,29 @@ async function runStyleAuditForReview(
     unitId: unit.unitId, file: unit.file, spanId: unit.spanId, heading: unit.heading, unitIndex: unit.unitIndex,
     unitCount: unit.unitCount, chars: unit.chars, contentHash: unit.contentHash, text: textByUnitId.get(unit.unitId) ?? "",
   }));
-  const reviewer = services.reviewer as Partial<Pick<ReviewerService, "auditUnitStyle">>;
+  const reviewer = services.reviewer as Partial<Pick<ReviewerService, "auditUnitStyle" | "auditUnitStylesBatch">>;
+  // M17.1B：软建议的预算预留（只在有调用上限时生效；依据写入报告）
+  const startSnapshot = services.modelBudget?.snapshotSync(ctx.projectId, ctx.runId) ?? null;
+  const hardIssueTargets = new Set(
+    input.issues
+      .filter((issue) => issue.category !== "style" && (issue.severity === "critical" || issue.severity === "major" || issue.blocking === true))
+      .map((issue) => issue.file ?? issue.section ?? "(global)"),
+  ).size;
+  const lastRevisionCalls = (() => {
+    const value = ctx.state.stageResults["revision.revise"]?.["modelCallsUsed"];
+    return typeof value === "number" ? value : undefined;
+  })();
+  const requiredReviewCallsThisRound = startSnapshot !== null && input.callsAtReviewStart !== undefined
+    ? Math.max(0, startSnapshot.calls - input.callsAtReviewStart)
+    : undefined;
+  const reservePlan = estimateStyleAuditReserve({
+    roundsLeft: services.review !== undefined && revisionRoundsUsed(ctx.state) < revisionBudget(ctx.state, services),
+    hardIssueTargets,
+    ...(lastRevisionCalls !== undefined ? { lastRevisionCalls } : {}),
+    ...(requiredReviewCallsThisRound !== undefined ? { requiredReviewCallsThisRound } : {}),
+  });
+  const limited = startSnapshot !== null && startSnapshot.remainingCalls !== undefined;
+  const batchMaxChars = services.review.academicStyleAuditBatchChars ?? DEFAULT_STYLE_AUDIT_BATCH_CHARS;
   const failedSummary = (reason: string): StyleAuditSummary => ({
     state: "FAILED", round: input.round, eligibleUnits: units.length, reviewedUnits: 0, failedUnits: units.length, skippedUnits: 0,
     findings: 0, autoEligible: 0, keep: 0, authorDecision: 0, reasons: [reason.slice(0, 300)],
@@ -13720,8 +13848,27 @@ async function runStyleAuditForReview(
       },
       admitCall: () => {
         const snapshot = services.modelBudget?.snapshotSync(ctx.projectId, ctx.runId) ?? null;
-        return snapshot === null || (!budgetExhausted(snapshot) && snapshot.remainingCalls !== 0);
+        if (snapshot === null) return true;
+        if (budgetExhausted(snapshot) || snapshot.remainingCalls === 0) return false;
+        if (snapshot.remainingCalls !== undefined && snapshot.remainingCalls - reservePlan.reserve < 1) {
+          return `${BUDGET_RESERVED_PREFIX}：剩余 ${snapshot.remainingCalls} 次调用，须为后续修订与复审预留 ${reservePlan.reserve} 次（${reservePlan.basis.join("；")}）；风格审查是建议性检查，让位于硬依赖`;
+        }
+        return true;
       },
+      ...(typeof reviewer.auditUnitStylesBatch === "function" && batchMaxChars > 0
+        ? {
+            batch: { maxChars: batchMaxChars, maxUnits: services.review.academicStyleAuditBatchUnits ?? DEFAULT_STYLE_AUDIT_BATCH_UNITS },
+            callBatchAudit: async ({ units: batchUnits, sessionLabel }) => reviewer.auditUnitStylesBatch!.call(services.reviewer, {
+              projectId: ctx.projectId,
+              units: batchUnits.map(({ unit, label, candidates }) => ({
+                label, unitId: unit.unitId, file: unit.file, heading: unit.heading, unitIndex: unit.unitIndex, unitCount: unit.unitCount, text: unit.text, candidates,
+              })),
+              ...(input.paperTitle !== undefined ? { paperTitle: input.paperTitle } : {}),
+              sessionLabel, signal: ctx.signal,
+            }),
+          }
+        : {}),
+      ...(limited ? { budgetTrace: { remainingAtStart: startSnapshot!.remainingCalls!, reserve: reservePlan.reserve, basis: reservePlan.basis } } : {}),
       concurrency: services.review.reviewConcurrency,
       maxCalls: services.review.academicStyleAuditMaxCalls ?? DEFAULT_STYLE_AUDIT_MAX_CALLS,
       signal: ctx.signal,
@@ -13729,13 +13876,13 @@ async function runStyleAuditForReview(
     });
     await services.reviewArtifacts.saveStyleAudit(ctx.projectId, report);
     const summary = styleAuditSummaryOf(report);
-    ctx.log(`[review] 学术风格审查：${summary.state}，单元 ${summary.reviewedUnits}/${summary.eligibleUnits}（失败 ${summary.failedUnits}，预算跳过 ${summary.skippedUnits}，复用 ${report.coverage.reusedUnits}），发现 ${summary.findings}（可自动 ${summary.autoEligible} / 保留 ${summary.keep} / 待裁决 ${summary.authorDecision}），调用 ${report.calls.audit}+${report.calls.retries} 次`);
-    return { report, summary };
+    ctx.log(`[review] 学术风格审查：${summary.state}，单元 ${summary.reviewedUnits}/${summary.eligibleUnits}（失败 ${summary.failedUnits}，预算跳过 ${summary.skippedUnits}，复用 ${report.coverage.reusedUnits}），发现 ${summary.findings}（可自动 ${summary.autoEligible} / 保留 ${summary.keep} / 待裁决 ${summary.authorDecision}），调用 ${report.calls.audit}+${report.calls.retries} 次（批量 ${report.calls.batchCalls ?? 0} 次覆盖 ${report.calls.batchedUnits ?? 0} 单元，回退 ${report.calls.batchFallbackUnits ?? 0}）${report.budget !== undefined ? `；预算：剩余 ${report.budget.remainingAtStart}、预留 ${report.budget.reserve}、因预留跳过 ${report.budget.skippedForReserve}` : ""}`);
+    return { report, summary, calls: report.calls.audit + report.calls.retries };
   } catch (error) {
     if (ctx.signal.aborted) throw error;
     const reason = `STYLE_AUDIT_INTERNAL_ERROR：${error instanceof Error ? error.message : String(error)}`;
     ctx.log(`[review] 学术风格审查整体失败（不影响学术审稿）：${reason.slice(0, 240)}`);
-    return { report: null, summary: failedSummary(reason) };
+    return { report: null, summary: failedSummary(reason), calls: 0 };
   }
 }
 

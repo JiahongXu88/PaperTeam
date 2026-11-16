@@ -53,7 +53,10 @@ import {
 import { parseFindingRecheckOutput, renderFindingRecheckPrompt, type FindingRecheckItem, type FindingRecheckResult } from "../review/findingVerification.js";
 import {
   buildStyleRewriteCheckPrompt,
+  buildBatchStyleAuditPrompt,
   buildUnitStyleAuditPrompt,
+  parseBatchStyleAuditOutput,
+  type BatchUnitParseOutcome,
   parseStyleRewriteCheckOutput,
   parseUnitStyleAuditOutput,
   type ParsedUnitStyleAudit,
@@ -759,6 +762,48 @@ export class ReviewerService {
     const metaModel = task.metadata?.["model"];
     return {
       parsed,
+      taskId: task.taskId,
+      promptSha256: sha256Hex(prompt),
+      ...(typeof metaModel === "string" ? { model: metaModel } : {}),
+      ...(task.usage !== undefined ? { usage: task.usage as unknown as Record<string, unknown> } : {}),
+    };
+  }
+
+  /**
+   * M17.1B：短单元批量风格审查（一次 sealed 调用审多个单元；规则与单单元 prompt 同源）。
+   * 返回每个标签的独立解析结果；调用方对失败 / 缺失的单元回退单单元调用（失败隔离）。
+   */
+  async auditUnitStylesBatch(params: {
+    projectId: string;
+    units: ReadonlyArray<{ label: string; unitId: string; file: string; heading: string; unitIndex: number; unitCount: number; text: string; candidates: readonly StyleCandidate[] }>;
+    paperTitle?: string;
+    sessionLabel: string;
+    signal?: AbortSignal;
+  }): Promise<{ outcomes: Map<string, BatchUnitParseOutcome>; taskId: string; promptSha256: string; model?: string; usage?: Record<string, unknown> }> {
+    const prompt = buildBatchStyleAuditPrompt({ units: params.units, ...(params.paperTitle !== undefined ? { paperTitle: params.paperTitle } : {}) });
+    const task = await this.runtime.runAgent({
+      agentId: this.agentId,
+      ...this.timeoutOverride,
+      signal: params.signal,
+      task: prompt,
+      projectId: params.projectId,
+      sessionKey: `agent:${this.agentId}:paperteam-${params.projectId}--review/style/unit/${params.sessionLabel}`,
+      toolPolicy: "sealed",
+      contextScope: "review/style/unit",
+      language: "zh",
+      metadata: { role: "reviewer", skill: "style-unit-batch", units: params.units.map((unit) => unit.unitId) },
+    });
+    if (task.status !== "completed") {
+      throw new AgentRunFailedError(task.error ?? `批量风格审查任务以 ${task.status} 状态结束`);
+    }
+    const outcomes = parseBatchStyleAuditOutput(
+      extractJsonObject(task.output ?? "", "批量风格审查结果", { expectAnyKey: ["units"] }),
+      params.units,
+      "批量风格审查",
+    );
+    const metaModel = task.metadata?.["model"];
+    return {
+      outcomes,
       taskId: task.taskId,
       promptSha256: sha256Hex(prompt),
       ...(typeof metaModel === "string" ? { model: metaModel } : {}),

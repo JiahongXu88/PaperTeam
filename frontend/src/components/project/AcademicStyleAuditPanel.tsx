@@ -18,6 +18,7 @@ const COVERAGE: Record<AcademicStyleCoverageState, { label: string; tone: string
   COMPLETE: { label: "已审查", tone: "ok" },
   PARTIAL: { label: "部分审查", tone: "warn" },
   FAILED: { label: "未审查（审查失败）", tone: "danger" },
+  SKIPPED_BUDGET: { label: "未审查（模型预算让位于必需阶段）", tone: "warn" },
   NOT_APPLICABLE: { label: "不适用", tone: "neutral" },
   DISABLED: { label: "未审查（诊断开关关闭）", tone: "warn" },
 };

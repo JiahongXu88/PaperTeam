@@ -134,11 +134,15 @@ export interface StyleRewriteViolation {
     | "citations"
     | "latex_structure"
     | "math"
+    | "inline_math"
+    | "identifiers"
     | "strong_claim_added"
     | "causal_added"
     | "generalization_added"
     | "direction_changed"
     | "limitation_removed"
+    | "source_attribution_removed"
+    | "strength_quantifier_added"
     | "negation_removed"
     | "hedge_removed"
     | "expanded"
@@ -208,9 +212,15 @@ export interface StyleAuditUnitRecord {
   usage?: Record<string, unknown>;
   ms?: number;
   reusedFromRound?: number;
+  /** M17.1B：本单元由一次批量调用审查（batchId 相同 = 同一次调用；usage 只记在批次上，不重复计入单元） */
+  batchId?: string;
+  batchSize?: number;
+  /** M17.1B：批量结果不可用（缺失 / 违约 / 调用失败）后回退为单单元调用的原因 */
+  batchFallbackReason?: string;
 }
 
-export type StyleAuditCoverageState = "COMPLETE" | "PARTIAL" | "FAILED" | "NOT_APPLICABLE" | "DISABLED";
+/** SKIPPED_BUDGET（M17.1B）：没有任何单元完成且没有失败，未审单元全部因模型预算 / 为硬依赖预留而跳过——不是「审查失败」，也不是已审 */
+export type StyleAuditCoverageState = "COMPLETE" | "PARTIAL" | "FAILED" | "SKIPPED_BUDGET" | "NOT_APPLICABLE" | "DISABLED";
 
 export interface StyleAuditCoverage {
   state: StyleAuditCoverageState;
@@ -253,10 +263,26 @@ export interface StyleAuditReport {
   /** 引文锚点无法在单元原文中定位的模型输出（fail-closed：不进入 findings、不可改写） */
   unanchored: Array<{ unitId: string; quote: string; reason: string }>;
   counts: StyleAuditCounts;
-  calls: { audit: number; retries: number; failures: number };
+  /** audit = 实际发出的审查调用数（批量调用计 1 次）；batchCalls / batchedUnits / batchFallbackUnits 为 M17.1B 批量观测 */
+  calls: { audit: number; retries: number; failures: number; batchCalls?: number; batchedUnits?: number; batchFallbackUnits?: number };
+  /** M17.1B：本轮风格审查的预算准入依据（有调用上限时才记录；软建议为硬依赖预留的调用数及其来源） */
+  budget?: StyleAuditBudgetTrace;
+  /** M17.1B：批量调用明细（usage 只记一次，避免按单元重复计量） */
+  batches?: Array<{ batchId: string; units: string[]; usage?: Record<string, unknown>; ms: number }>;
   /** 上一轮自动修订条目在本轮的关闭情况（确定性：原句已不在、改写句仍在） */
   previousRevisionClosure?: { sourceRound: number; items: StyleRevisionClosureItem[] };
   disclaimer: string;
+}
+
+export interface StyleAuditBudgetTrace {
+  /** 风格审查开始时可启动的剩余调用数（run 级与任务级取小） */
+  remainingAtStart: number;
+  /** 为后续硬依赖（修订 + 复审）预留、风格审查不得占用的调用数 */
+  reserve: number;
+  /** 预留的计算依据（来自本 run 实测的阶段调用数，而不是经验常数） */
+  basis: string[];
+  /** 因预留而跳过的单元数（SKIPPED_BUDGET） */
+  skippedForReserve: number;
 }
 
 export const STYLE_AUDIT_DISCLAIMER =
@@ -317,6 +343,18 @@ export const DIRECTION_TERMS: readonly string[] = [
   "减少", "增大", "减小", "改善", "恶化", "增强", "减弱", "上升",
 ];
 /** 实质限定（样本 / 数据集 / 协议 / 验证 / 统计 / 负结果 / 代价）：自动改写不得减少 */
+/**
+ * M17.1B：证据来源归属（「按文献摘要所述」「据报道」「文献自述」…）。删去它们会把转述变成作者自己的断言、
+ * 抹掉证据范围（M17.1B 真实负例：风格改写删去「按文献摘要所述，」，锚内守卫与语义复核都未拦住）。
+ */
+export const SOURCE_ATTRIBUTION_TERMS: readonly string[] = ["所述", "自述", "据报道", "据称", "摘要", "文献报告", "按文献", "据文献", "根据文献", "文献中", "所报告"];
+/** 指向本文自身的过渡（「综上所述」等）不是证据来源归属，计数前剥离 */
+const SELF_REFERENCE_TRANSITIONS = /综上所述|如上所述|前文所述|上文所述|如前所述/g;
+/** M17.1B：把模糊数量 / 限定改成更强的数量词（「一定积累」→「较多积累」）属于论断加强 */
+export const STRENGTH_QUANTIFIER_TERMS: readonly string[] = ["较多", "大量", "众多", "丰富", "充分", "广泛", "大幅", "显著", "极大", "巨大", "大批"];
+/** M17.1B：由关联改成派生 / 推动（「关联到」→「引出」）属于因果强度上升 */
+const DERIVATION_TERMS: readonly string[] = ["引出", "催生", "促成", "推动了", "导向", "引发"];
+
 export const LIMITATION_TERMS: readonly string[] = [
   "未在", "尚未", "未经", "未做", "未进行", "未开展", "未验证", "未覆盖", "未考虑", "无法", "不能", "不可比", "不具可比",
   "不显著", "无显著", "仅在", "仅限", "仅覆盖", "仅适用", "仅针对", "仅基于", "只在", "只适用", "只针对", "只基于",
@@ -441,18 +479,11 @@ export function locateStyleQuote(text: string, quote: string): QuoteLocation {
 // 审查 prompt + 严格解析
 // ---------------------------------------------------------------------------
 
-export function buildUnitStyleAuditPrompt(params: {
-  unit: { file: string; heading: string; unitIndex: number; unitCount: number; text: string };
-  paperTitle?: string;
-  candidates: readonly StyleCandidate[];
-}): string {
-  const hints = params.candidates.slice(0, STYLE_CANDIDATE_HINTS_MAX);
+/**
+ * 审查规则正文（单单元 / 批量 prompt 共用，逐字同源：批量只改变「多少个单元放进一次调用」，不改变判定规则）。
+ */
+function styleAuditRuleLines(): string[] {
   return [
-    "你是中文学术写作的风格审稿人。任务：对下面这个论文片段（编辑单元）的**全文**做学术写作风格与过度防御性表达审查。",
-    "这不是 AI 检测：不要判断作者身份或是否由 AI 生成，不要输出任何「AI 率 / AI 概率」。",
-    ...(params.paperTitle !== undefined ? [`论文题目：${params.paperTitle}`] : []),
-    `章节：「${params.unit.heading}」（文件 ${params.unit.file}；第 ${params.unit.unitIndex}/${params.unit.unitCount} 单元）`,
-    "",
     "优先级（从高到低）：事实与必要披露 → 论断与证据一致 → 论证结构 → 表达力度。表达改进永远不能以牺牲科学信息为代价。",
     "",
     "需要找出的问题（只报能在本单元原文中逐字定位的句子 / 分句）：",
@@ -479,6 +510,22 @@ export function buildUnitStyleAuditPrompt(params: {
     "4. 不得把限制改写成优势（如把「样本有限」改成「样本具有代表性」），不得更换评价指标或比较口径；负结果只能去掉情绪化修饰（如「遗憾的是」），事实保留；",
     "5. 改写不应比原句更长；纯样板自谦 / 套话可以给空串 \"\" 表示整段删除。",
     "",
+  ];
+}
+
+export function buildUnitStyleAuditPrompt(params: {
+  unit: { file: string; heading: string; unitIndex: number; unitCount: number; text: string };
+  paperTitle?: string;
+  candidates: readonly StyleCandidate[];
+}): string {
+  const hints = params.candidates.slice(0, STYLE_CANDIDATE_HINTS_MAX);
+  return [
+    "你是中文学术写作的风格审稿人。任务：对下面这个论文片段（编辑单元）的**全文**做学术写作风格与过度防御性表达审查。",
+    "这不是 AI 检测：不要判断作者身份或是否由 AI 生成，不要输出任何「AI 率 / AI 概率」。",
+    ...(params.paperTitle !== undefined ? [`论文题目：${params.paperTitle}`] : []),
+    `章节：「${params.unit.heading}」（文件 ${params.unit.file}；第 ${params.unit.unitIndex}/${params.unit.unitCount} 单元）`,
+    "",
+    ...styleAuditRuleLines(),
     "不要报告本来准确、自然的句子；每单元最多 12 条，按重要性排序。没有问题时返回空数组 styleFindings: []（表示已审查且未发现问题）。",
     ...(hints.length > 0
       ? [
@@ -573,6 +620,107 @@ export function parseUnitStyleAuditOutput(parsed: Record<string, unknown>, unitT
 }
 
 // ---------------------------------------------------------------------------
+// M17.1B：短单元批量审查（预算收口）。规则与单单元 prompt 逐字同源；每个单元独立给出结论，
+// 解析时每个单元只用**自身原文**锚定（跨单元串引 → QUOTE_NOT_IN_UNIT 丢弃，不会把 A 单元的句子记到 B 单元）；
+// 单元缺失 / 结构违约只让该单元回退到单单元调用（失败隔离），绝不当作「已审无问题」。
+// ---------------------------------------------------------------------------
+
+export interface BatchStyleAuditUnit {
+  /** 批内标签 U1..Un（模型按标签回答；与 unitId 一一对应） */
+  label: string;
+  file: string;
+  heading: string;
+  unitIndex: number;
+  unitCount: number;
+  text: string;
+  candidates: readonly StyleCandidate[];
+}
+
+export function buildBatchStyleAuditPrompt(params: { units: readonly BatchStyleAuditUnit[]; paperTitle?: string }): string {
+  const blocks: string[] = [];
+  for (const unit of params.units) {
+    const hints = unit.candidates.slice(0, STYLE_CANDIDATE_HINTS_MAX);
+    blocks.push(
+      "",
+      `===== 单元 ${unit.label}（${unit.file} · ${unit.heading} · ${unit.unitIndex}/${unit.unitCount}，完整无截断）=====`,
+      unit.text,
+      ...(hints.length > 0
+        ? [
+            `----- ${unit.label} 的词表信号（只是提示，不代表一定有问题；未命中的句子同样需要审查）-----`,
+            ...hints.map((candidate, index) => `  [${unit.label}-C${index + 1}] ${candidate.sentence.slice(0, 220)}（信号：${candidate.signals.join("、")}${candidate.limitationSignal ? "；含实质限定词" : ""}）`),
+          ]
+        : []),
+      `===== 单元 ${unit.label} 结束 =====`,
+    );
+  }
+  return [
+    `你是中文学术写作的风格审稿人。任务：下面有 ${params.units.length} 个**相互独立**的论文片段（编辑单元，标签 ${params.units.map((unit) => unit.label).join(" / ")}），请对**每个单元的全文**分别做学术写作风格与过度防御性表达审查。`,
+    "这不是 AI 检测：不要判断作者身份或是否由 AI 生成，不要输出任何「AI 率 / AI 概率」。",
+    ...(params.paperTitle !== undefined ? [`论文题目：${params.paperTitle}`] : []),
+    "每个单元单独判断：一个单元的 quote 只能逐字摘自该单元自己的原文，不要跨单元引用、合并或比较；某个单元没有问题就给该单元返回空数组。",
+    "",
+    ...styleAuditRuleLines(),
+    "",
+    "不要报告本来准确、自然的句子；每个单元最多 12 条，按重要性排序。",
+    "",
+    "只输出一个 JSON 对象（不要 Markdown 围栏），units 数组必须**恰好包含每个单元标签各一次**：",
+    "{",
+    '  "units": [{"unit": "U1",',
+    '    "styleFindings": [{"quote": "从该单元原文逐字摘出的句子或分句（≥6 字，不改写）",',
+    '      "styleCategory": "uninformative_hedge|repeated_modesty_apology|mechanical_template|empty_summary_transition|unnatural_wording|understated_contribution|required_limitation|negative_result_disclosure|overclaim_risk",',
+    '      "reason": "为什么（点名句中的具体词；说明是否承载科学信息）", "necessity": "UNNECESSARY|REQUIRED|UNCERTAIN",',
+    '      "constraints": ["该句承载的真实限制 / 条件 / 证据范围（没有则空数组）"],',
+    '      "action": "KEEP|MINIMAL_REWRITE|AUTHOR_DECISION", "rewrite": "仅 MINIMAL_REWRITE 时给出"}],',
+    '    "unitNote": "该单元风格总体评价（60 字内）"}]',
+    "}",
+    ...blocks,
+  ].join("\n");
+}
+
+export type BatchUnitParseOutcome = { ok: true; parsed: ParsedUnitStyleAudit } | { ok: false; error: string };
+
+/**
+ * 批量输出的严格解析。units 缺失 / 非数组 = 整批结构违约（抛出 → 调用方把整批回退为单单元调用）。
+ * 单个单元：缺失、重复出现、styleFindings 缺失 / 非数组 → 该单元失败（回退），其余单元照常；
+ * finding 锚定只看该单元自身原文（parseUnitStyleAuditOutput 同一规则）。
+ */
+export function parseBatchStyleAuditOutput(
+  parsed: Record<string, unknown>,
+  units: ReadonlyArray<{ label: string; text: string }>,
+  context: string,
+): Map<string, BatchUnitParseOutcome> {
+  const raw = parsed["units"];
+  if (!Array.isArray(raw)) {
+    throw new StructuredOutputError(`${context}：缺少 units 数组`, raw === undefined || raw === null ? "missing_field" : "wrong_type", "units");
+  }
+  const byLabel = new Map<string, Record<string, unknown>[]>();
+  for (const entry of raw) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const label = (entry as Record<string, unknown>)["unit"];
+    if (typeof label !== "string") continue;
+    byLabel.set(label.trim(), [...(byLabel.get(label.trim()) ?? []), entry as Record<string, unknown>]);
+  }
+  const outcomes = new Map<string, BatchUnitParseOutcome>();
+  for (const unit of units) {
+    const entries = byLabel.get(unit.label) ?? [];
+    if (entries.length === 0) {
+      outcomes.set(unit.label, { ok: false, error: `BATCH_UNIT_MISSING（批量输出缺少单元 ${unit.label}）` });
+      continue;
+    }
+    if (entries.length > 1) {
+      outcomes.set(unit.label, { ok: false, error: `BATCH_UNIT_DUPLICATED（单元 ${unit.label} 出现 ${entries.length} 次，结论不唯一）` });
+      continue;
+    }
+    try {
+      outcomes.set(unit.label, { ok: true, parsed: parseUnitStyleAuditOutput(entries[0]!, unit.text, `${context}·${unit.label}`) });
+    } catch (error) {
+      outcomes.set(unit.label, { ok: false, error: (error instanceof Error ? error.message : String(error)).slice(0, 300) });
+    }
+  }
+  return outcomes;
+}
+
+// ---------------------------------------------------------------------------
 // 锚内确定性守卫
 // ---------------------------------------------------------------------------
 
@@ -605,6 +753,30 @@ function termDecreases(before: string, after: string, terms: readonly string[]):
  * 锚内改写的确定性守卫（fail-closed）。before = 原句，after = 改写（空串 = 删除）。
  * 通过 ≠ 语义等价：只说明没有命中已知越权模式；自动落盘仍需语义复核通过。
  */
+/** 行内 / 行间数学片段（原样、去空白），含纯数值赋值 */
+export function inlineMathSegments(latex: string): string[] {
+  const segments: string[] = [];
+  const text = latex.replace(/\r\n/g, "\n");
+  for (const match of text.matchAll(/\$\$([\s\S]*?)\$\$|(?<!\\)\$([^$\n]+?)(?<!\\)\$|\\\(([\s\S]*?)\\\)|\\\[([\s\S]*?)\\\]/g)) {
+    const body = match[1] ?? match[2] ?? match[3] ?? match[4] ?? "";
+    const compact = body.replace(/\s+/g, "");
+    if (compact !== "") segments.push(compact);
+  }
+  return segments.sort();
+}
+
+/** 正文（去数学 / 引用 / 命令名）中的 ASCII 标识符：字母开头，可含数字、- _ .（\_ 视为 _） */
+export function proseIdentifiers(latex: string): string[] {
+  const text = latex
+    .replace(/\$\$[\s\S]*?\$\$/g, " ")
+    .replace(/(?<!\\)\$[^$\n]+?(?<!\\)\$/g, " ")
+    .replace(/\\\([\s\S]*?\\\)/g, " ")
+    .replace(/\\(?:cite[a-z]*|ref|eqref|label|autoref|cref|Cref)\*?(?:\[[^\]]*\])*\{[^}]*\}/g, " ")
+    .replace(/\\_/g, "_")
+    .replace(/\\[A-Za-z@]+\*?/g, " ");
+  return [...text.matchAll(/[A-Za-z][A-Za-z0-9_.\-]*[A-Za-z0-9]|[A-Za-z]/g)].map((match) => match[0]).sort();
+}
+
 export function checkStyleRewrite(before: string, after: string, category: StyleCategory): StyleRewriteCheck {
   const violations: StyleRewriteViolation[] = [];
   const push = (rule: StyleRewriteViolation["rule"], detail: string): void => {
@@ -625,6 +797,17 @@ export function checkStyleRewrite(before: string, after: string, category: Style
   if (structure.missing.length + structure.added.length > 0) push("latex_structure", `\\ref / \\label / 环境变化：缺 [${structure.missing.join(", ")}] 增 [${structure.added.join(", ")}]`);
   const math = multisetDiff(extractMathSegments(before), extractMathSegments(after));
   if (math.missing.length + math.added.length > 0) push("math", "公式片段变化");
+  // M17.1B：行内数学逐字冻结。extractNumericTokens 只看正文、extractMathSegments 跳过纯数值赋值，两者都看不到
+  // 「$w=20$ / $\rho=0.55$」这类方法参数——风格改写删掉或改动它们会漏过守卫（P3 零模型回归实测）。
+  const inlineMath = multisetDiff(inlineMathSegments(before), inlineMathSegments(after));
+  if (inlineMath.missing.length + inlineMath.added.length > 0) {
+    push("inline_math", `行内公式 / 参数赋值变化：缺 [${inlineMath.missing.join(", ")}] 增 [${inlineMath.added.join(", ")}]（风格修订不得改动参数与公式）`);
+  }
+  // M17.1B：正文中的标识符（配置名、数据集、指标、模型名等 ASCII 记号）逐字冻结——改写把 cfg-x 换成 cfg-y 会把参数绑到别的配置上
+  const identifiers = multisetDiff(proseIdentifiers(before), proseIdentifiers(after));
+  if (identifiers.missing.length + identifiers.added.length > 0) {
+    push("identifiers", `标识符变化：缺 [${identifiers.missing.join(", ")}] 增 [${identifiers.added.join(", ")}]（配置 / 数据集 / 指标名不得由风格修订改动）`);
+  }
 
   const proseBefore = styleProse(before);
   const proseAfter = styleProse(after);
@@ -639,6 +822,12 @@ export function checkStyleRewrite(before: string, after: string, category: Style
   if (directionLost.length + directionAdded.length > 0) push("direction_changed", `比较方向词变化：减 [${directionLost.join(", ")}] 增 [${directionAdded.join(", ")}]`);
   const limitation = termDecreases(proseBefore, proseAfter, LIMITATION_TERMS);
   if (limitation.length > 0) push("limitation_removed", `实质限定减少：${limitation.join("、")}（样本 / 数据集 / 协议 / 验证 / 负结果 / 代价类限定不得由风格修订删除）`);
+  const attribution = termDecreases(proseBefore.replace(SELF_REFERENCE_TRANSITIONS, ""), proseAfter.replace(SELF_REFERENCE_TRANSITIONS, ""), SOURCE_ATTRIBUTION_TERMS);
+  if (attribution.length > 0) push("source_attribution_removed", `证据来源归属减少：${attribution.join("、")}（删去「按文献…所述」等会把转述变成作者断言、抹掉证据范围）`);
+  const quantifier = termIncreases(proseBefore, proseAfter, STRENGTH_QUANTIFIER_TERMS);
+  if (quantifier.length > 0) push("strength_quantifier_added", `新增加强型数量词：${quantifier.join("、")}（风格修订不得把模糊数量改成更强的量）`);
+  const derivation = termIncreases(proseBefore, proseAfter, DERIVATION_TERMS);
+  if (derivation.length > 0) push("causal_added", `新增派生 / 推动表述：${derivation.join("、")}（不得把关联改写为派生或因果）`);
 
   // 否定与对冲：先剥离可安全删除的样板（自谦 / 道歉 / 预先免责），其余部分不得减少
   const coreBefore = stripBoilerplate(proseBefore);
@@ -964,7 +1153,7 @@ export function summarizeStyleAuditCoverage(units: readonly StyleAuditUnitRecord
       : done.length === eligible.length
         ? "COMPLETE"
         : done.length === 0
-          ? "FAILED"
+          ? failed.length === 0 && skipped.length > 0 ? "SKIPPED_BUDGET" : "FAILED"
           : "PARTIAL";
   return {
     state,

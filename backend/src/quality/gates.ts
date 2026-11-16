@@ -975,7 +975,7 @@ export function evaluateQualityGate(
         ? `学术风格与过度防御性表达审查已覆盖 ${styleAudit.reviewedUnits}/${styleAudit.eligibleUnits} 个中文正文单元；${counts}。建议性维度，不进入科学正确性判定`
         : styleAudit.state === "NOT_APPLICABLE"
           ? "无可审查的中文正文单元（纯标题 / 英文稿件）：学术风格审查不适用"
-          : `学术风格审查${styleAudit.state === "DISABLED" ? "被诊断开关关闭" : styleAudit.state === "FAILED" ? "未完成（全部单元失败）" : "部分完成"}：${styleAudit.reviewedUnits}/${styleAudit.eligibleUnits} 单元（失败 ${styleAudit.failedUnits}、预算跳过 ${styleAudit.skippedUnits}）；${counts}——未审单元的风格问题未知，不代表无问题${styleAudit.reasons.length > 0 ? `（${styleAudit.reasons.slice(0, 3).join("；")}）` : ""}`,
+          : `学术风格审查${styleAudit.state === "DISABLED" ? "被诊断开关关闭" : styleAudit.state === "FAILED" ? "未完成（全部单元失败）" : styleAudit.state === "SKIPPED_BUDGET" ? "未执行（模型预算不足或让位于修订 / 复审等必需阶段）" : "部分完成"}：${styleAudit.reviewedUnits}/${styleAudit.eligibleUnits} 单元（失败 ${styleAudit.failedUnits}、预算跳过 ${styleAudit.skippedUnits}）；${counts}——未审单元的风格问题未知，不代表无问题${styleAudit.reasons.length > 0 ? `（${styleAudit.reasons.slice(0, 3).join("；")}）` : ""}`,
     );
   }
 

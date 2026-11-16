@@ -330,7 +330,11 @@ describe("M14.4 修订循环收敛与最佳版本恢复（thesis_from_papers 全
     // 第二轮 review 从未启动（预算优先于「再审一轮」）
     expect(reviewCompletions(run)).toBe(1);
     expect(reviseCompletions(run)).toBe(1);
-    expect(run.completion?.summary?.["modelBudgetExhausted"]).toBe(true);
+    // M17.1B：第一轮风格审查（建议性）为后续修订 + 复审预留调用而让位（未审单元如实 SKIPPED_BUDGET → 覆盖 PARTIAL /
+    // SKIPPED_BUDGET，不是「已审」也不是「失败」）；省下的调用仍不足第二轮三路复审的实测成本（3）→ 预算不足终态
+    // （overflow → Draft），而不是在 review 中途被硬上限拒绝
+    expect(["PARTIAL", "SKIPPED_BUDGET"]).toContain(run.stageResults?.["review.run"]?.["styleAuditState"]);
+    expect(run.completion?.summary?.["modelBudgetInsufficient"]).toBe(true);
     // 账本落盘且调用数不超预算
     const ledger = JSON.parse(await readFile(join(budgetRun.stack.store.researchDir(budgetRun.projectId), "model-ledger.json"), "utf8")) as { entries: Record<string, { calls: number }> };
     const entry = Object.values(ledger.entries)[0]!;

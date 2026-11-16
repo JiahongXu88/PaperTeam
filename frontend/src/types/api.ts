@@ -740,7 +740,7 @@ export interface StylePolishView {
 
 // ---- M17.1 默认学术风格审查（覆盖账本 + 发现 + 受控定点修订；只读） ----
 
-export type AcademicStyleCoverageState = "COMPLETE" | "PARTIAL" | "FAILED" | "NOT_APPLICABLE" | "DISABLED";
+export type AcademicStyleCoverageState = "COMPLETE" | "PARTIAL" | "FAILED" | "SKIPPED_BUDGET" | "NOT_APPLICABLE" | "DISABLED";
 export type AcademicStyleDisposition = "AUTO_REWRITE_ELIGIBLE" | "KEEP" | "AUTHOR_DECISION";
 export type AcademicStyleRevisionStatus =
   | "NOT_DISPATCHED" | "KEPT" | "AUTHOR_DECISION" | "AUTO_FIXED" | "GUARD_REJECTED" | "SEMANTIC_REJECTED" | "ANCHOR_LOST" | "STALE";

@@ -1243,12 +1243,18 @@ export function createScriptedRuntime(options: ScriptedRuntimeOptions = {}): Scr
         output = JSON.stringify({ summary: "scripted consistency review", issues: [] });
       } else if (scope === "review/style/unit") {
         // M17.1 默认风格审查：缺省「已审查、无问题」；单元原文含「粗浅的尝试」样板句时报一条可删除的自谦（E2E 用）
-        const unitText = input.task.split(/完整无截断）=====\n/)[1] ?? "";
-        const styleFindings = (unitText.match(/[^。！？\n]*粗浅的尝试[^。！？\n]*[。！？]/g) ?? []).slice(0, 1).map((quote) => ({
+        const scriptedStyleFindings = (unitText: string) => (unitText.match(/[^。！？\n]*粗浅的尝试[^。！？\n]*[。！？]/g) ?? []).slice(0, 1).map((quote) => ({
           quote: quote.trim(), styleCategory: "repeated_modesty_apology", reason: "无信息的自谦，不承载科学信息",
           necessity: "UNNECESSARY", constraints: [], action: "MINIMAL_REWRITE", rewrite: "",
         }));
-        output = JSON.stringify({ styleFindings, unitNote: "scripted style audit" });
+        const batchBlocks = [...input.task.matchAll(/===== 单元 (U\d+)（[^\n]*完整无截断）=====\n([\s\S]*?)\n(?:----- \1 的词表信号[\s\S]*?)?===== 单元 \1 结束 =====/g)];
+        if (batchBlocks.length > 0) {
+          // M17.1B 批量审查：每个单元标签各回答一次（同一判定规则）
+          output = JSON.stringify({ units: batchBlocks.map((match) => ({ unit: match[1], styleFindings: scriptedStyleFindings(match[2] ?? ""), unitNote: "scripted style audit" })) });
+        } else {
+          const unitText = input.task.split(/完整无截断）=====\n/)[1] ?? "";
+          output = JSON.stringify({ styleFindings: scriptedStyleFindings(unitText), unitNote: "scripted style audit" });
+        }
       } else if (scope === "review/style/rewrite-check") {
         const ids = [...input.task.matchAll(/--- 条目 (sty-[0-9a-f]+)/g)].map((match) => match[1]);
         output = JSON.stringify({ checks: ids.map((id) => ({ id, verdict: "EQUIVALENT", fluency: "FLUENT", reason: "scripted" })) });

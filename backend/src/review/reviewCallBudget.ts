@@ -75,3 +75,32 @@ export function createReviewCallBudget(params: {
     },
   };
 }
+
+/**
+ * M17.1B：默认风格审查（软建议）的预算预留。风格审查排在本轮必需审稿之后、修订之前；它不得占用
+ * 「本轮之后紧接着的硬依赖」所需的调用：
+ *   - 修订：本 run 上一次 revision.revise 实测调用数，与本轮硬问题（非 style 的 critical / major / blocking）
+ *     涉及的不同目标数取大（修订按目标逐个调用 Writer；上一轮实测包含守卫修复重试）；
+ *   - 复审：本轮 review.run 到风格审查之前已实际消耗的调用数（下一轮复审的同口径成本）。
+ * 没有硬问题或修订轮次已用完 → 本轮之后不再派发修订 / 复审，预留 0。
+ * 这只是准入判断（剩余 - 预留 < 1 → 风格单元记 SKIPPED_BUDGET，覆盖 PARTIAL，原因可见），不改变 Runtime 硬上限，
+ * 也不保证硬依赖一定够用——不够时由 planner 走预算耗尽的 overflow / Draft 终态。
+ */
+export function estimateStyleAuditReserve(params: {
+  roundsLeft: boolean;
+  hardIssueTargets: number;
+  lastRevisionCalls?: number;
+  requiredReviewCallsThisRound?: number;
+}): { reserve: number; basis: string[] } {
+  if (!params.roundsLeft) return { reserve: 0, basis: ["修订轮次已用完：本轮之后不再派发修订 / 复审"] };
+  if (params.hardIssueTargets === 0) return { reserve: 0, basis: ["本轮无非风格的 critical / major / blocking 问题：不预计派发修订"] };
+  const revision = Math.max(params.hardIssueTargets, params.lastRevisionCalls ?? 0);
+  const review = Math.max(0, params.requiredReviewCallsThisRound ?? 0);
+  return {
+    reserve: revision + review,
+    basis: [
+      `修订 ${revision}（硬问题目标 ${params.hardIssueTargets}${params.lastRevisionCalls !== undefined ? `，上次 revision.revise 实测 ${params.lastRevisionCalls}` : "，本 run 尚无修订实测"}）`,
+      `复审 ${review}（本轮 review.run 风格审查前实测${params.requiredReviewCallsThisRound === undefined ? "，账本不可用按 0 计" : ""}）`,
+    ],
+  };
+}
