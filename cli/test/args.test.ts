@@ -32,6 +32,16 @@ describe("parseArgs", () => {
     const parsed = parseArgs(["--out", "D:\\论文 审稿 目录"], new Set(["out"]));
     expect(parsed.flags.get("out")).toBe("D:\\论文 审稿 目录");
   });
+
+  it("枚举值 flag 的值不被吞成位置参数（回归：--global-review-mode on 曾把 on 当位置参数）", () => {
+    const parsed = parseArgs(
+      ["paper.pdf", "--out", "o", "--global-review-mode", "on", "--citation-semantic-mode", "full"],
+      new Set(["out", "global-review-mode", "citation-semantic-mode"]),
+    );
+    expect(parsed.positionals).toEqual(["paper.pdf"]);
+    expect(parsed.flags.get("global-review-mode")).toBe("on");
+    expect(parsed.flags.get("citation-semantic-mode")).toBe("full");
+  });
 });
 
 describe("flag 读取", () => {

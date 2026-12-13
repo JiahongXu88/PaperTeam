@@ -419,7 +419,8 @@ if (isEntry) {
     // 等待循环经 signal 观察中断 → 报告 runId 与恢复方法后退出 5；
     // 兜底：200ms 内未退出则强制退出（不取消 run）
     abort.abort();
-    setTimeout(() => process.exit(5), 200).unref();
+    // 兜底强退（优雅路径在 wait.ts 的可中断睡眠下毫秒级完成并输出 JSON）
+    setTimeout(() => process.exit(5), 5_000).unref();
   });
   main(process.argv.slice(2), abort.signal)
     .then((code) => {

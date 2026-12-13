@@ -49,7 +49,6 @@ export async function waitForTerminalStatus(
 ): Promise<WaitOutcome> {
   const interval = options.pollIntervalMs ?? POLL_INTERVAL_MS;
   const now = options.now ?? (() => Date.now());
-  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const deadline = now() + options.timeoutMs;
   let interrupted = false;
   const onSignal = options.signal?.addEventListener("abort", () => {
@@ -76,13 +75,37 @@ export async function waitForTerminalStatus(
       if (current + interval >= deadline) {
         return { kind: "timeout", run };
       }
-      await sleep(interval);
+      // 睡眠可被中断信号打断：SIGINT 后毫秒级感知（不等下一个轮询周期），
+      // 让调度层来得及输出退出码 5 的 JSON 与恢复提示
+      await raceSleep(interval, options.signal);
     }
   } finally {
     if (onSignal !== undefined && options.signal !== undefined) {
       options.signal.removeEventListener("abort", onSignal);
     }
   }
+}
+
+/** sleep 的可中断版本：signal 中止时立即返回 */
+function raceSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal === undefined) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 export function isTerminal(status: string): boolean {
