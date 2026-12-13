@@ -213,7 +213,7 @@ describe("M6.9.3 报告渲染", () => {
       },
       catalog: {
         scannedAt: "2026-09-18T18:00:00+08:00",
-        endpoint: "GET https://api-gateway.glm.ai/v1/models",
+        endpoint: "GET /v1/models",
         fieldsNotExposed: ["provider 归属", "context window"],
         models: [{ id: "fixture-model", family: "glm" }],
       },

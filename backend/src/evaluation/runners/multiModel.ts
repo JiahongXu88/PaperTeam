@@ -54,7 +54,7 @@ export const GATEWAY_CATALOG_SNAPSHOT: {
   models: GatewayCatalogEntry[];
 } = {
   scannedAt: "2026-09-18T18:00:00+08:00",
-  endpoint: "GET https://api-gateway.glm.ai/v1/models（Bearer）",
+  endpoint: "GET /v1/models（Bearer）",
   fieldsNotExposed: ["provider 归属（owned_by 恒为内部值）", "context window"],
   models: [
     { id: "claude-fable-5-1", family: "anthropic" },
@@ -616,7 +616,7 @@ export function buildMultiModelReport(
             `Arm B 本批无捏造 quote 进入管道（全文在场时 completed 模型 quote 复制均逐字命中）：quote 拦截路径未被触发，管道有效性证据来自 metadata 陷阱拦截与零泄漏，不是 fabricated 拦截率`,
           ]
         : []),
-      "全部模型经同一网关（api-gateway.glm.ai）：网关侧行为（内容过滤、协议翻译、限流）是公共混杂因子；qwen3.8-max 等目录内模型因当前凭据权限未纳入",
+      "全部受评模型经同一自定义模型网关：网关侧行为（内容过滤、协议翻译、限流）是公共混杂因子；qwen3.8-max 等目录内模型因当前凭据权限未纳入",
       "全批使用 claude-compatible 数据集（noise token 派生集）：与 M6.8 frozen 有字符量漂移（M6.9.2.1 实测 chunk 结构一致、零误锚），但与 M6.9.1 在 frozen 上跑的 GLM-5.3 结果直接对比时需注意",
       "结论限定于 evaluated models（本批 5 个），不应表述为「所有模型」",
     ],

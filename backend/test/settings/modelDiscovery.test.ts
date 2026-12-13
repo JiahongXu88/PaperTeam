@@ -96,7 +96,7 @@ function json(res: import("node:http").ServerResponse, status: number, payload: 
 
 describe("discoveryPaths：/v1 拼接规则（不得出现 /v1/v1）", () => {
   it("baseUrl 不以 /v1 结尾 → 首选 /v1/models，备选 /models", () => {
-    expect(discoveryPaths("https://api-gateway.glm.ai")).toEqual(["/v1/models", "/models"]);
+    expect(discoveryPaths("https://gateway.example.com")).toEqual(["/v1/models", "/models"]);
     expect(discoveryPaths("https://api.example.com/")).toEqual(["/v1/models", "/models"]);
   });
 

@@ -7,7 +7,7 @@
  *   baseUrl 惯例不含 /v1；openai-* 的推理是 {base}/chat/completions 等
  *   （OpenAI SDK 拼接），baseUrl 惯例含 /v1。
  * - 发现统一按「baseUrl 路径是否以 /v1 结尾」决定：以 /v1 结尾 → /models，
- *   否则 → /v1/models（公司网关 https://api-gateway.glm.ai 即 /v1/models，
+ *   否则 → /v1/models（如自定义网关 https://gateway.example.com 即 /v1/models，
  *   OpenAI 官方 https://api.openai.com/v1 即 /models）——
  *   任何协议下都不会拼出 /v1/v1/models。
  * - 用户可在高级设置用 modelsPath 覆盖（只影响发现，不影响推理）。
