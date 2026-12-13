@@ -26,10 +26,12 @@ jobs:
           cache-dependency-path: |
             backend/package-lock.json
             frontend/package-lock.json
-      - name: Install (backend + frontend)
+            cli/package-lock.json
+      - name: Install (backend + frontend + cli)
         run: |
           npm --prefix backend ci --no-audit --no-fund
           npm --prefix frontend ci --no-audit --no-fund
+          npm --prefix cli ci --no-audit --no-fund
       # 真实 PDF 工具链测试（pdfToolchain / referenceExtraction）需要 Python + pymupdf：
       # 与 Docker 镜像同一依赖（pymupdf>=1.24），不 mock
       - name: Install PDF toolchain (python3 + pymupdf)

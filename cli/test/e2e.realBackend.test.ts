@@ -1,0 +1,194 @@
+/**
+ * 真实后端 E2E（scripted runtime）：CLI bin → 真实 HTTP 服务 → 真实编排器 /
+ * checkpoint / 持久化产物 → run-scoped 报告导出。模型输出经 PAPERTEAM_TEST_RUNTIME
+ * =scripted 确定性脚本化（真实模型验收单独执行并记录，不混入本测试）。
+ *
+ * 前置（缺失即整体 skip，明确标注）：backend/dist/index.js 已构建。
+ * 离线确定性：CITATION_METADATA_ENABLED=0（引用元数据核验不外呼）。
+ */
+
+import { spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
+import { access, copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+const cliDist = resolve(dirname(fileURLToPath(import.meta.url)), "../dist/index.js");
+const backendDist = resolve(dirname(fileURLToPath(import.meta.url)), "../../backend/dist/index.js");
+const fixturePdf = resolve(dirname(fileURLToPath(import.meta.url)), "../../backend/test/fixtures/pdf/attention.pdf");
+
+async function exists(path: string): Promise<boolean> {
+  await access(path);
+  return true;
+}
+const backendAvailable = await exists(backendDist).then(() => true, () => false);
+const cliAvailable = await exists(cliDist).then(() => true, () => false);
+const e2eEnabled = backendAvailable && cliAvailable;
+
+describe.skipIf(!e2eEnabled)("CLI 真实后端 E2E（scripted runtime）", () => {
+  let backend: ChildProcess | undefined;
+  let runtimeRoot: string;
+  let workDir: string;
+  let pdfPath: string;
+  let port = 0;
+  const cleanups: Array<() => Promise<void>> = [];
+  afterAll(async () => {
+    if (backend !== undefined && backend.exitCode === null) {
+      backend.kill();
+      await new Promise<void>((resolvePromise) => {
+        backend!.once("exit", () => resolvePromise());
+        setTimeout(() => resolvePromise(), 5_000).unref();
+      });
+    }
+    for (const cleanup of cleanups.reverse()) await cleanup();
+  });
+
+  function runCli(args: readonly string[], options: { cwd?: string } = {}): Promise<{ exitCode: number | null; stdout: string; stderr: string }> {
+    return new Promise((resolvePromise, rejectPromise) => {
+      const child = spawn(process.execPath, [cliDist, ...args, "--base-url", `http://127.0.0.1:${port}`], {
+        cwd: options.cwd,
+        env: { ...process.env, NO_COLOR: "1" },
+        windowsHide: true,
+      });
+      let stdout = "";
+      let stderr = "";
+      const timer = setTimeout(() => child.kill("SIGKILL"), 300_000);
+      child.stdout.on("data", (chunk: Buffer) => {
+        stdout += chunk.toString("utf8");
+      });
+      child.stderr.on("data", (chunk: Buffer) => {
+        stderr += chunk.toString("utf8");
+      });
+      child.on("error", (error) => {
+        clearTimeout(timer);
+        rejectPromise(error);
+      });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        resolvePromise({ exitCode: code, stdout, stderr });
+      });
+    });
+  }
+
+  beforeAll(async () => {
+    runtimeRoot = await mkdtemp(join(tmpdir(), "paperteam-cli-e2e-root-"));
+    workDir = await mkdtemp(join(tmpdir(), "paperteam-cli-e2e-work-"));
+    cleanups.push(() => rm(runtimeRoot, { recursive: true, force: true }));
+    cleanups.push(() => rm(workDir, { recursive: true, force: true }));
+    // 中文 + 空格文件名（真实 PDF 夹具字节）
+    pdfPath = join(workDir, "合成 稿件.pdf");
+    await copyFile(fixturePdf, pdfPath);
+
+    // 空闲端口探测
+    const probe = spawn(process.execPath, ["-e", "require('node:net').createServer().listen(0,'127.0.0.1',function(){console.log(this.address().port);process.exit(0);})"]);
+    const portOutput = await new Promise<string>((resolvePromise) => {
+      let text = "";
+      probe.stdout!.on("data", (chunk: Buffer) => {
+        text += chunk.toString("utf8");
+      });
+      probe.on("close", () => resolvePromise(text.trim()));
+    });
+    port = Number.parseInt(portOutput, 10);
+
+    backend = spawn(process.execPath, [backendDist], {
+      cwd: runtimeRoot,
+      env: {
+        ...process.env,
+        PAPERTEAM_PORT: String(port),
+        PAPERTEAM_RUNTIME_ROOT: runtimeRoot,
+        // 项目数据根显式指向临时目录（缺省是相对 cwd 的 ./projects）
+        PROJECTS_ROOT: join(runtimeRoot, "projects"),
+        PAPERTEAM_TEST_RUNTIME: "scripted",
+        CITATION_METADATA_ENABLED: "0",
+        NO_COLOR: "1",
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    let backendLog = "";
+    backend.stdout!.on("data", (chunk: Buffer) => {
+      backendLog += chunk.toString("utf8");
+    });
+    backend.stderr!.on("data", (chunk: Buffer) => {
+      backendLog += chunk.toString("utf8");
+    });
+    // 等待 /health 就绪
+    const deadline = Date.now() + 90_000;
+    for (;;) {
+      try {
+        const response = await fetch(`http://127.0.0.1:${port}/health`);
+        if (response.ok) break;
+      } catch {
+        // 未就绪
+      }
+      if (Date.now() > deadline) {
+        throw new Error(`后端未在 90s 内就绪。日志：\n${backendLog.slice(-2_000)}`);
+      }
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 500));
+    }
+  }, 120_000);
+
+  it("doctor --json：真实后端 scripted runtime；临时 root 无模型配置时 model 检查如实 FAIL", async () => {
+    const result = await runCli(["doctor", "--json"]);
+    const parsed = JSON.parse(result.stdout) as Record<string, unknown>;
+    const checks = Object.fromEntries(
+      (parsed["checks"] as Array<Record<string, unknown>>).map((check) => [check["id"], check]),
+    ) as Record<string, Record<string, unknown>>;
+    expect(checks["backend"]!["status"]).toBe("pass");
+    expect(checks["runtime"]!["status"]).toBe("pass");
+    // 临时 runtime root 未配置模型 → model / model-auth 如实失败（不是 doctor 故障）；
+    // 退出码 1 表达结论；真实模型配置下的 doctor 见验收记录
+    const failed = parsed["failedChecks"] as string[];
+    for (const id of failed) {
+      expect(["model", "model-auth", "pdf-parser"]).toContain(id);
+    }
+    expect([0, 1]).toContain(result.exitCode);
+  }, 120_000);
+
+  it("review --wait 全链路：导入 → run → 完成 → run-scoped 导出（真实编排器与持久化）", { timeout: 300_000, retry: 0 }, async () => {
+    const outDir = join(workDir, "导出 目录");
+    const result = await runCli(["review", pdfPath, "--out", outDir, "--wait", "--json"], { cwd: tmpdir() });
+    expect(result.stderr).not.toContain("BACKEND_UNREACHABLE");
+    const parsed = JSON.parse(result.stdout) as Record<string, unknown>;
+    if (parsed["ok"] !== true) {
+      throw new Error(`review 失败：${JSON.stringify(parsed["error"])}\nstderr：${result.stderr.slice(-2_000)}`);
+    }
+    expect(parsed["reportStatus"]).toBe("available");
+    expect(parsed["runStatus"]).toBe("completed");
+    const artifacts = parsed["artifacts"] as Record<string, string>;
+    const markdown = await readFile(artifacts["markdown"]!, "utf8");
+    expect(markdown).toContain("PaperTeam Review Report");
+    expect(markdown).toContain(String(parsed["runId"]));
+    const report = JSON.parse(await readFile(artifacts["json"]!, "utf8")) as Record<string, unknown>;
+    expect(report["runId"]).toBe(parsed["runId"]);
+    expect(report["kind"]).toBe("existing_paper_review");
+    // 输入哈希与磁盘事实一致
+    const input = parsed["input"] as Record<string, unknown>;
+    expect(input["sha256"]).toBe(createHash("sha256").update(await readFile(pdfPath)).digest("hex"));
+    // 原 PDF 字节不变（只读红线）
+    expect(createHash("sha256").update(await readFile(pdfPath)).digest("hex")).toBe(input["sha256"]);
+  });
+
+  it("断连恢复视角：runs status / review export 从不同目录重新查询（不重复启动 run）", { timeout: 120_000 }, async () => {
+    // 先跑一轮拿 runId
+    const first = await runCli(["review", pdfPath, "--out", join(workDir, "resume-out"), "--wait", "--json"]);
+    const parsed = JSON.parse(first.stdout) as Record<string, unknown>;
+    const runId = parsed["runId"] as string;
+    const projectId = parsed["projectId"] as string;
+
+    // 从另一个目录查询
+    const otherDir = await mkdtemp(join(tmpdir(), "paperteam-cli-e2e-alt-"));
+    cleanups.push(() => rm(otherDir, { recursive: true, force: true }));
+    const status = await runCli(["runs", "status", runId, "--json"], { cwd: otherDir });
+    expect(status.exitCode).toBe(0);
+    expect(((JSON.parse(status.stdout) as Record<string, unknown>)["run"] as Record<string, unknown>)["status"]).toBe("completed");
+
+    // run-scoped 导出（不新起 run）
+    const exportResult = await runCli(["review", "export", "--project", projectId, "--run", runId, "--out", join(otherDir, "exp"), "--json"], { cwd: otherDir });
+    expect(exportResult.exitCode).toBe(0);
+    const exported = JSON.parse(exportResult.stdout) as Record<string, unknown>;
+    expect((exported["report"] as Record<string, unknown>)["generatedAt"]).toBeTruthy();
+  });
+});

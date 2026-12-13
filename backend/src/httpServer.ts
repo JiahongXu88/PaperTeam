@@ -114,7 +114,7 @@ import { applyValueChangeDecisions, type ValueChangeDecision, type ValueChangeRe
 import { sha256 as sha256Hex } from "./quality/editContract.js";
 import { qualityReportOf } from "./quality/qualityReport.js";
 import { publicationTargetOptions } from "./review/publicationTargetOptions.js";
-import type { WorkflowDomainEvent } from "./workflow/types.js";
+import type { WorkflowDomainEvent, WorkflowState } from "./workflow/types.js";
 import type { WorkflowOrchestrator } from "./workflow/WorkflowOrchestrator.js";
 
 /**
@@ -713,6 +713,55 @@ async function handleRequest(
     }
     const runs = await services.orchestrator.listRuns(projectId);
     sendJson(res, 200, { runs });
+    return;
+  }
+
+  // ---- M18.0 run-scoped 报告（CLI 导出 / run 归属核验）----
+  // GET /api/runs/:runId/report           → {report, round?, runId, projectId, workflowKind, runStatus}
+  // GET /api/runs/:runId/report/export.md → 绑定 run 的 Markdown 导出（未绑定 → 404，不导出空/错文件）
+  const runReportMatch = /^\/api\/runs\/([a-z0-9][a-z0-9-]{0,63})\/report(\/export\.md)?$/.exec(pathname);
+  if (runReportMatch) {
+    if (method !== "GET") {
+      res.setHeader("Allow", "GET");
+      sendJson(res, 405, { status: "method_not_allowed", method });
+      return;
+    }
+    if (services.stack === undefined) {
+      sendJson(res, 503, { status: "unavailable", detail: "业务服务栈未配置" });
+      return;
+    }
+    const runId = runReportMatch[1] ?? "";
+    const run = await services.orchestrator.getRun(runId);
+    if (run.workflowKind !== "existing_paper_review") {
+      throw new NotFoundError("run-scoped 报告只服务 existing_paper_review run", runId);
+    }
+    const bound = await services.stack.reviewArtifacts.findExistingReviewByRunId(run.projectId, runId);
+    if (runReportMatch[2] === "/export.md") {
+      if (bound === null) {
+        // 历史报告不记录 runId（未绑定）：明确 404，绝不把「最新报告」冒充本 run 产物
+        throw new NotFoundError(
+          "该 run 没有绑定的 Review 报告（历史报告不记录 runId，无法归属；请对该稿件重新发起 Review）",
+          runId,
+        );
+      }
+      await sendExistingReviewMarkdownExport(
+        res,
+        services.stack,
+        services.orchestrator,
+        run.projectId,
+        bound.report,
+        run,
+      );
+      return;
+    }
+    sendJson(res, 200, {
+      report: bound === null ? null : bound.report,
+      ...(bound !== null ? { round: bound.round } : {}),
+      runId,
+      projectId: run.projectId,
+      workflowKind: run.workflowKind,
+      runStatus: run.status,
+    });
     return;
   }
 
@@ -3666,62 +3715,7 @@ async function handleProjectResourceRoutes(
         // 明确 404：不导出空文件（先运行快速 Review）
         throw new NotFoundError("Review 报告（先运行快速 Review）", projectId);
       }
-      const [project, document, references, metadataRecords, claims, callouts, gate, runs] = await Promise.all([
-        stack.projects.getRequired(projectId),
-        stack.paperStore.loadDocument(projectId),
-        stack.paperStore.loadReferences<Record<string, unknown>>(projectId),
-        stack.citationIntegrity.listMetadataRecords(projectId),
-        stack.citationIntegrity.listClaimRecords(projectId),
-        stack.paperStore.loadCallouts<Record<string, unknown>>(projectId),
-        readLatestQualityGate(stack, projectId),
-        orchestrator?.listRuns(projectId) ?? Promise.resolve([]),
-      ]);
-      const reviewRun = runs
-        .filter((run) => run.workflowKind === "existing_paper_review")
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
-      const exporter = new ReviewReportExporter();
-      const result = exporter.export({
-        report: report as never,
-        // 报告按轮记录模式：off 轮不展示历史 claim records（按轮隔离）
-        citationSemanticMode: isCitationSemanticMode(report["citationSemanticMode"])
-          ? report["citationSemanticMode"]
-          : undefined,
-        project: { title: project.title },
-        document:
-          document !== null
-            ? {
-                originalFileName: document.originalFileName,
-                pageCount: document.parse.pageCount,
-                parse: document.parse,
-                sections: document.sections.map((s) => ({ sectionId: s.sectionId, title: s.title })),
-              }
-            : null,
-        references: references as never[],
-        metadataRecords,
-        claims,
-        calloutCount: callouts.length,
-        run:
-          reviewRun !== undefined
-            ? {
-                runId: reviewRun.runId,
-                status: reviewRun.status,
-                ...(reviewRun.startedAt !== undefined ? { startedAt: reviewRun.startedAt } : {}),
-                ...(reviewRun.finishedAt !== undefined ? { finishedAt: reviewRun.finishedAt } : {}),
-                stageHistory: reviewRun.stageHistory.map((stage) => ({
-                  stageId: stage.stageId,
-                  status: stage.status,
-                  startedAt: stage.startedAt,
-                  finishedAt: stage.finishedAt,
-                })),
-              }
-            : null,
-        gate,
-      });
-      res.statusCode = 200;
-      res.setHeader("Content-Type", "text/markdown; charset=utf-8");
-      res.setHeader("Cache-Control", "no-store");
-      res.setHeader("Content-Disposition", contentDisposition(result.fileName));
-      res.end(result.markdown);
+      await sendExistingReviewMarkdownExport(res, stack, orchestrator, projectId, report);
       return true;
     }
     return false;
@@ -4422,6 +4416,84 @@ async function sendImportPdfResult(
     document: toPaperDocumentSummary(result.document),
     titleSource: result.titleSource,
   });
+}
+
+/**
+ * M18.0：existing_paper_review 的 Markdown 导出（项目级 /paper-review/export.md
+ * 与 run-scoped /api/runs/:runId/report/export.md 共用同一导出器与辅助数据）。
+ *
+ * run 元数据选择（修复历史误绑）：显式 runOverride（run-scoped 入口）>
+ * 报告自带的 runId（新报告写入）> 最新 existing_paper_review run（旧行为兜底）。
+ */
+async function sendExistingReviewMarkdownExport(
+  res: ServerResponse,
+  stack: ServiceStack,
+  orchestrator: WorkflowOrchestrator | undefined,
+  projectId: string,
+  report: Record<string, unknown>,
+  runOverride?: WorkflowState,
+): Promise<void> {
+  const [project, document, references, metadataRecords, claims, callouts, gate, runs] = await Promise.all([
+    stack.projects.getRequired(projectId),
+    stack.paperStore.loadDocument(projectId),
+    stack.paperStore.loadReferences<Record<string, unknown>>(projectId),
+    stack.citationIntegrity.listMetadataRecords(projectId),
+    stack.citationIntegrity.listClaimRecords(projectId),
+    stack.paperStore.loadCallouts<Record<string, unknown>>(projectId),
+    readLatestQualityGate(stack, projectId),
+    orchestrator?.listRuns(projectId) ?? Promise.resolve([]),
+  ]);
+  const reviewRuns = runs
+    .filter((run) => run.workflowKind === "existing_paper_review")
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const reportRunId = typeof report["runId"] === "string" ? report["runId"] : undefined;
+  const reviewRun =
+    runOverride ??
+    (reportRunId !== undefined ? reviewRuns.find((run) => run.runId === reportRunId) : undefined) ??
+    reviewRuns[0];
+  const exporter = new ReviewReportExporter();
+  const result = exporter.export({
+    report: report as never,
+    // 报告按轮记录模式：off 轮不展示历史 claim records（按轮隔离）
+    citationSemanticMode: isCitationSemanticMode(report["citationSemanticMode"])
+      ? report["citationSemanticMode"]
+      : undefined,
+    project: { title: project.title },
+    document:
+      document !== null
+        ? {
+            originalFileName: document.originalFileName,
+            pageCount: document.parse.pageCount,
+            parse: document.parse,
+            sections: document.sections.map((s) => ({ sectionId: s.sectionId, title: s.title })),
+          }
+        : null,
+    references: references as never[],
+    metadataRecords,
+    claims,
+    calloutCount: callouts.length,
+    run:
+      reviewRun !== undefined
+        ? {
+            runId: reviewRun.runId,
+            status: reviewRun.status,
+            ...(reviewRun.startedAt !== undefined ? { startedAt: reviewRun.startedAt } : {}),
+            ...(reviewRun.finishedAt !== undefined ? { finishedAt: reviewRun.finishedAt } : {}),
+            stageHistory: reviewRun.stageHistory.map((stage) => ({
+              stageId: stage.stageId,
+              status: stage.status,
+              startedAt: stage.startedAt,
+              finishedAt: stage.finishedAt,
+            })),
+          }
+        : null,
+    gate,
+  });
+  res.statusCode = 200;
+  res.setHeader("Content-Type", "text/markdown; charset=utf-8");
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("Content-Disposition", contentDisposition(result.fileName));
+  res.end(result.markdown);
 }
 
 /** HTTP 层 format 字段校验（缺省 pdf：与旧 import-pdf 请求体兼容） */

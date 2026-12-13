@@ -135,7 +135,7 @@ caption / 未引用资产 / 表格数值一致性 / caption-引用错配）；�
 ```bash
 git clone https://github.com/JiahongXu88/PaperTeam.git
 cd PaperTeam
-npm run install:all   # backend + frontend
+npm run install:all   # backend + frontend + cli
 npm run doctor        # 环境自检：Node / 依赖 / PDF 工具链
 npm run dev           # backend :3000 + 工作台 :5173
 ```
@@ -165,6 +165,24 @@ curl -fsS http://localhost:8080/ready
 [Linux 服务器手册](docs/deployment/linux-server.md) ·
 [双运行时（Windows 本地 + Linux 服务器）](docs/deployment/dual-runtime.md) ·
 [模型配置](docs/model-configuration.md)
+
+### 在终端里用（CLI）
+
+`paperteam` CLI 复用同一套后端——日常审稿与实验材料导入在 CMD / PowerShell
+即可完成，无需打开浏览器；外部 Agent 也能通过同一套命令驱动 PaperTeam
+（稳定的 JSON 输出与退出码）：
+
+```powershell
+npm install -g D:\path\to\PaperTeam\cli   # 一次性安装；之后任意目录可用：
+paperteam doctor --json
+paperteam review "D:\Papers\投稿初稿.pdf" --out "D:\Papers\审稿输出" --wait
+paperteam experiments inspect-dir "D:\PaperData\submission-01" --json
+```
+
+文档：[CLI 快速开始](docs/cli/getting-started.md) ·
+[CLI 运行契约](docs/cli/contract.md) ·
+[实验材料目录与 Agent 协作](docs/cli/experiment-directory.md)。
+Web UI 保持完全可用。
 
 ## 工作原理
 

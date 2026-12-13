@@ -406,6 +406,28 @@ export class ReviewArtifactStore {
     return this.readJson<Record<string, unknown>>(projectId, this.existingReviewFileName(latest));
   }
 
+  /**
+   * M18.0 run-scoped 报告绑定：在既有轮次中查找 `runId` 匹配的聚合报告
+   * （新轮起报告写入 runId；历史无该字段的报告不匹配任何 run）。
+   * 返回 null = 该 run 没有绑定报告，调用方不得回退到「最新报告」。
+   */
+  async findExistingReviewByRunId(
+    projectId: string,
+    runId: string,
+  ): Promise<{ report: Record<string, unknown>; round: number } | null> {
+    const rounds = await this.rounds(projectId, EXISTING_REVIEW_PATTERN);
+    for (const round of rounds) {
+      const report = await this.readJson<Record<string, unknown>>(
+        projectId,
+        this.existingReviewFileName(round),
+      );
+      if (report !== null && report["runId"] === runId) {
+        return { report, round };
+      }
+    }
+    return null;
+  }
+
   // ---- Claim Grounding 报告（M9.7.6：fact claims 的确定性证据绑定统计） ----
 
   claimGroundingFileName(round: number): string {

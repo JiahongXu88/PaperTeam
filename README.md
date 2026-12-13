@@ -163,7 +163,7 @@ image (single-user).
 ```bash
 git clone https://github.com/JiahongXu88/PaperTeam.git
 cd PaperTeam
-npm run install:all   # backend + frontend
+npm run install:all   # backend + frontend + cli
 npm run doctor        # checks Node, deps, and the PDF toolchain
 npm run dev           # backend :3000 + workbench :5173
 ```
@@ -195,6 +195,24 @@ More details: [docs/getting-started.md](docs/getting-started.md) ·
 [dual-runtime (Windows local + Linux server)](docs/deployment/dual-runtime.md) ·
 [docs/model-configuration.md](docs/model-configuration.md) ·
 [docs/network-settings.md](docs/network-settings.md)
+
+### Use it from the terminal (CLI)
+
+The `paperteam` CLI wraps the same backend — daily review and experiment-material
+import work from CMD/PowerShell without a browser, and external agents can drive
+PaperTeam through the same commands (stable JSON output and exit codes):
+
+```powershell
+npm install -g D:\path\to\PaperTeam\cli   # one-time; then from any directory:
+paperteam doctor --json
+paperteam review "D:\Papers\draft.pdf" --out "D:\Papers\ReviewOut" --wait
+paperteam experiments inspect-dir "D:\PaperData\submission-01" --json
+```
+
+Docs: [docs/cli/getting-started.md](docs/cli/getting-started.md) ·
+[CLI contract](docs/cli/contract.md) ·
+[experiment directory & agent interop](docs/cli/experiment-directory.md).
+The Web UI remains fully supported.
 
 ## How it works
 

@@ -550,8 +550,10 @@
 | `DELETE /api/projects/:id` | **永久删除整个工作区**（PDF/parsed/citations/reviews/workflow checkpoints/manuscript/build/元数据；并释放 Runtime 内该项目的 idle Agent Session）。前置校验：**必须已归档（否则 409 PROJECT_NOT_ARCHIVED）**、无进行中任务（否则 409 PROJECT_BUSY）→ `{status:"deleted"}` | Settings → 项目管理（输入完整标题确认后） |
 | `PATCH /api/projects/:id` | 更新研究定位字段；**title 字段 = 重命名**（PDF metadata 可能识别错误）→ `{project}`。**发表目标**：`publicationTarget: {scheme: "none"\|"chinese_index"\|"cas"\|"jcr", tier?, schemeYear?, targetJournalId?, customJournalName?}`（对象 = 设置，`null` / `{scheme:"none"}` 且无期刊 = 清除；体系内层级校验——`chinese_index`: PKU_CORE/CSCD/CSSCI，`cas`: 1–4，`jcr`: Q1–Q4；`SCI` / `EI` / `Scopus` 等含糊体系、跨体系层级、未知字段、未收录的 `targetJournalId`、期刊 id 与自填名同时给出 → 400 且不落盘）。`POST /api/projects` 与 import-paper 接受同一字段。只影响之后新建的 run（run 创建时冻结 `reviewPolicy` 快照） | ProjectRow / ProjectPage（编辑标题）/ PublicationTargetCard |
 | `GET /api/publication-target/options` | 发表目标的合法体系 / 层级 / 已核验期刊身份（全局只读、零模型）→ `{policyVersion, schemes[{scheme,label,tiers[],note?}], journals[{journalId,displayName,rulesVersion,verification,indexing[]}], statement}`；分区 / 收录状态只展示期刊官方自述或「未核实」 | NewProjectPage / PublicationTargetFields |
-| `GET /api/projects/:id/paper-review` | 最新快速 Review 聚合报告（`reviews/existing-review-r*.json`，round 最大）→ `{report: ExistingReviewReportView \| null}` | ReviewPanel（审阅报告） |
-| `GET /api/projects/:id/paper-review/export.md` | **完整 Review Markdown 报告下载**（与 Web UI 同源结构化数据；不受前端筛选影响）。`Content-Type: text/markdown; charset=utf-8`；`Content-Disposition: attachment`（RFC 5987 UTF-8 filename*，中文标题合法）；无报告 → 404 NOT_FOUND（不导出空文件） | ReviewPanel「导出报告」 |
+| `GET /api/projects/:id/paper-review` | 最新快速 Review 聚合报告（`reviews/existing-review-r*.json`，round 最大）→ `{report: ExistingReviewReportView \| null}`。**M18.0 起报告落盘携带 `runId`**（历史报告无此字段 = 未绑定任何 run） | ReviewPanel（审阅报告） |
+| `GET /api/projects/:id/paper-review/export.md` | **完整 Review Markdown 报告下载**（与 Web UI 同源结构化数据；不受前端筛选影响）。`Content-Type: text/markdown; charset=utf-8`；`Content-Disposition: attachment`（RFC 5987 UTF-8 filename*，中文标题合法）；无报告 → 404 NOT_FOUND（不导出空文件）。**M18.0**：报告含 `runId` 时导出内 run 元数据按报告归属选取（修复历史「最新 run 与报告本体可能不属于同一 run」的误绑） | ReviewPanel「导出报告」 |
+| `GET /api/runs/:runId/report` | **M18.0（CLI 消费）**：run-scoped 聚合报告查询 → `{report: ExistingReviewReportView \| null, round?, runId, projectId, workflowKind, runStatus}`。按报告落盘的 `runId` 字段精确绑定：该 run 没有绑定报告（含历史无 runId 报告、报告被后续 run 同轮次覆盖）→ `report: null`（如实空态，**不回退到「最新报告」冒充**）；run 不存在 → 404；非 existing_paper_review run → 404 | paperteam CLI（review export / 归属核验） |
+| `GET /api/runs/:runId/report/export.md` | **M18.0（CLI 消费）**：绑定 run 的 Markdown 导出（与 `/paper-review/export.md` 同一导出器与辅助数据；run 元数据 = 该 run 本身）；未绑定 → 404（不导出空 / 错文件） | paperteam CLI（review --wait 导出） |
 
 > 2026-09-07 语义约定：
 > - `archivedAt` 是**生命周期**状态，与 `status`（created/generated/failed 业务执行
@@ -717,10 +719,11 @@ interface WorkflowRunView {                      // WorkflowState → UI 子集�
 //   active = started - completed - failed；queued = total - started（快照口径）
 //   started / retried 为 2026-09-09 新增；旧 run 的 payload 无这两个字段时前端只显示 completed / total
 
-// GET /api/projects/:id/paper-review（2026-09-07；2026-09-08 增 citationSemanticMode）
+// GET /api/projects/:id/paper-review（2026-09-07；2026-09-08 增 citationSemanticMode；M18.0 增 runId）
 type CitationSemanticMode = "off" | "contradiction_only" | "full";  // 新 run 缺省 off；旧报告缺省视为 full
 interface ExistingReviewReportView {
   schemaVersion: number; kind: "existing_paper_review"; round: number; generatedAt: string;
+  runId?: string;                                 // M18.0：产出该报告的 run（历史报告无此字段 = 未绑定）
   citationSemanticMode?: CitationSemanticMode;   // 本轮语义核验模式（off 轮不携带 semantic 统计）
   paper: { title: string; pageCount?: number; sections?: number };
   review: {

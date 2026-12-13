@@ -1,0 +1,27 @@
+{
+  "name": "paperteam-cli",
+  "version": "0.1.0",
+  "private": true,
+  "description": "PaperTeam CLI — 终端审稿与实验材料导入（薄客户端，复用 PaperTeam Backend API）",
+  "type": "module",
+  "engines": {
+    "node": ">=22.22.3 <23 || >=24.15.0 <25 || >=25.9.0"
+  },
+  "bin": {
+    "paperteam": "dist/index.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run --maxWorkers=4"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.0.0"
+  }
+}

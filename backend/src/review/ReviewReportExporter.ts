@@ -509,6 +509,8 @@ export class ReviewReportExporter {
     push(`- 外部权威源查询：${resolverCalls} 次（学术库 + 软件仓库；含重试）`);
     push(`- PDF 解析：${input.document?.parse.parserId ?? "—"}（${input.document?.parse.durationMs ?? "—"} ms，质量 ${input.document?.parse.extractionQuality ?? "—"}）`);
     if (input.run !== null && input.run !== undefined) {
+      // M18.0：报告内的 run 归属可追溯（run-scoped 导出与文件内容一致）
+      push(`- Review Run：${input.run.runId}（${input.run.status}）`);
       const totalMs = durationBetween(input.run.startedAt, input.run.finishedAt);
       if (totalMs !== undefined) {
         push(`- Review 总耗时：${(totalMs / 1000).toFixed(1)} 秒`);

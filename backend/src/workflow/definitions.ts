@@ -10513,6 +10513,9 @@ function reviewAggregateStage(services: WorkflowServices): StageSpec {
         schemaVersion: 1,
         kind: "existing_paper_review",
         round,
+        // M18.0：run-scoped 报告绑定（CLI 导出 / run 归属核验；历史报告无此
+        // 字段 = 未绑定，读取端不得把「最新报告」冒充该 run 的产物）
+        runId: ctx.state.runId,
         generatedAt: new Date().toISOString(),
         citationSemanticMode,
         paper: {
