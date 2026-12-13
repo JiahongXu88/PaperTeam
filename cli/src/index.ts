@@ -9,10 +9,15 @@
 import { BackendClient, resolveBaseUrl } from "./client.js";
 import { CliError } from "./errors.js";
 import { buildError, createReporter, emitJsonResult, type JsonEnvelope } from "./output.js";
-import { hasFlag, parseArgs, optionalEnumFlag, optionalPositiveIntFlag, optionalStringFlag, requireStringFlag } from "./args.js";
+import { hasFlag, parseArgs, optionalEnumFlag, optionalListFlag, optionalPositiveIntFlag, optionalStringFlag, requireStringFlag } from "./args.js";
 import { runDoctor } from "./commands/doctor.js";
 import { runReviewCommand, exportRunReport } from "./commands/review.js";
 import { runListCommand, runStatusCommand, runWaitCommand } from "./commands/runs.js";
+import {
+  factsDecideCommand, importDirCommand, inspectDirCommand, methodFactsConfirmCommand,
+  methodFactsRevokeCommand, methodFactsStatusCommand, packageConfirmCommand, packageEditFileCommand,
+  packageShowCommand, snapshotFreezeCommand, snapshotListCommand, snapshotPreviewCommand, statusCommand,
+} from "./commands/experiments.js";
 
 const VERSION = "0.1.0";
 
@@ -36,6 +41,27 @@ const HELP = `paperteam ${VERSION} — PaperTeam 终端审稿与实验材料导�
 
   paperteam review export --project <project-id> --run <run-id> --out <目录> [--json]
       按 run 归属导出报告（未绑定该 run 的报告会拒绝导出）
+
+  paperteam experiments inspect-dir <目录> [--json] [--exclude-dir <名>]
+      只读扫描实验材料目录（默认排除 output/ 与隐藏条目；不连接服务）
+  paperteam experiments import-dir <目录> --project <project-id> [--json]
+      扫描 → 确定性 ZIP → 导入实验包
+  paperteam experiments status --project <project-id> [--json]
+  paperteam experiments packages show --project <id> --package <包id> [--json]
+  paperteam experiments packages edit-file --project <id> --package <包id>
+      --path <相对路径> --role <角色> --group-id <分组> [--json]
+  paperteam experiments packages confirm --project <id> --package <包id>
+      [--groups <组id,…>] [--scopes <范围id,…>] [--json]
+      作者确认实验组/评测范围（事实进入快照的前置条件）
+  paperteam experiments snapshot preview --project <id> [--json]
+  paperteam experiments snapshot freeze --project <id> [--note <说明>] [--json]
+  paperteam experiments snapshot list --project <id> [--json]
+  paperteam experiments facts decide --project <id>
+      [--exclude <范围id,…>] [--include <范围id,…>] [--reason <原因>] [--json]
+  paperteam experiments method-facts status --project <id> [--json]
+  paperteam experiments method-facts confirm --project <id> --facts-file <facts.json>
+      [--method-version <版本>] [--note <说明>] [--json]
+  paperteam experiments method-facts revoke --project <id> --reason <原因> [--json]
 
 通用参数：
   --base-url <url>    后端地址（缺省 http://127.0.0.1:3000；或环境变量
@@ -156,9 +182,159 @@ async function dispatch(command: string, rest: readonly string[], interruptSigna
       throw new CliError({ code: "USAGE", message: `未知子命令 runs ${sub ?? ""}`, exitCode: 2, hint: "可用：status / wait / list" });
     }
 
+    case "experiments":
+      return dispatchExperiments(rest);
+
     default:
       throw new CliError({ code: "USAGE", message: `未知命令：${command}`, exitCode: 2, hint: "运行 paperteam --help 查看可用命令" });
   }
+}
+
+async function dispatchExperiments(rest: readonly string[]): Promise<number> {
+  const [group, sub, ...subRest] = rest;
+  const context = { cwd: process.cwd() };
+  if (group === undefined) {
+    throw new CliError({ code: "USAGE", message: "experiments 需要子命令组", exitCode: 2, hint: "可用：inspect-dir / import-dir / status / packages / snapshot / facts / method-facts" });
+  }
+  if (group === "inspect-dir") {
+    const args = parseArgs([sub ?? "", ...subRest].filter((token) => token !== ""), new Set(["exclude-dir"]));
+    const flags = args.flags;
+    const positionals = args.positionals;
+    const json = hasFlag(flags, "json");
+    const reporter = createReporter(json);
+    if (positionals.length !== 1) {
+      throw new CliError({ code: "USAGE", message: "inspect-dir 需要恰好一个目录参数", exitCode: 2 });
+    }
+    const outcome = await inspectDirCommand(positionals[0]!, {
+      cwd: context.cwd,
+      reporter,
+      ...(optionalListFlag(flags, "exclude-dir") !== undefined ? { extraExcludeDirs: optionalListFlag(flags, "exclude-dir") } : {}),
+    });
+    emitJsonIfRequested(flags, outcome.envelope, reporter);
+    return outcome.exitCode;
+  }
+  if (group === "import-dir") {
+    return await withClient([sub ?? "", ...subRest].filter((token) => token !== ""), new Set(["project", "package"]), async (client, _global, flags, positionals, reporter) => {
+      if (positionals.length !== 1) {
+        throw new CliError({ code: "USAGE", message: "import-dir 需要恰好一个目录参数", exitCode: 2 });
+      }
+      const outcome = await importDirCommand(client, positionals[0]!, requireStringFlag(flags, "project"), {
+        cwd: context.cwd,
+        reporter,
+        ...(optionalStringFlag(flags, "package") !== undefined ? { packageName: optionalStringFlag(flags, "package") } : {}),
+      });
+      emitJsonIfRequested(flags, outcome.envelope, reporter);
+      return outcome.exitCode;
+    });
+  }
+  if (group === "status") {
+    return await withClient([sub ?? "", ...subRest].filter((token) => token !== ""), new Set(["project"]), async (client, _global, flags, _positionals, reporter) => {
+      const outcome = await statusCommand(client, requireStringFlag(flags, "project"), { cwd: context.cwd, reporter });
+      emitJsonIfRequested(flags, outcome.envelope, reporter);
+      return outcome.exitCode;
+    });
+  }
+  if (group === "packages") {
+    if (sub === "show") {
+      return await withClient(subRest, new Set(["project", "package"]), async (client, _global, flags, _positionals, reporter) => {
+        const outcome = await packageShowCommand(client, requireStringFlag(flags, "project"), requireStringFlag(flags, "package"), { cwd: context.cwd, reporter });
+        emitJsonIfRequested(flags, outcome.envelope, reporter);
+        return outcome.exitCode;
+      });
+    }
+    if (sub === "edit-file") {
+      return await withClient(subRest, new Set(["project", "package", "path", "role", "group-id"]), async (client, _global, flags, _positionals, reporter) => {
+        const outcome = await packageEditFileCommand(client, requireStringFlag(flags, "project"), requireStringFlag(flags, "package"), {
+          path: requireStringFlag(flags, "path"),
+          role: requireStringFlag(flags, "role"),
+          groupId: requireStringFlag(flags, "group-id"),
+        }, { cwd: context.cwd, reporter });
+        emitJsonIfRequested(flags, outcome.envelope, reporter);
+        return outcome.exitCode;
+      });
+    }
+    if (sub === "confirm") {
+      return await withClient(subRest, new Set(["project", "package", "groups", "scopes"]), async (client, _global, flags, _positionals, reporter) => {
+        const outcome = await packageConfirmCommand(client, requireStringFlag(flags, "project"), requireStringFlag(flags, "package"), {
+          ...(optionalListFlag(flags, "groups") !== undefined ? { groupIds: optionalListFlag(flags, "groups") } : {}),
+          ...(optionalListFlag(flags, "scopes") !== undefined ? { scopeIds: optionalListFlag(flags, "scopes") } : {}),
+        }, { cwd: context.cwd, reporter });
+        emitJsonIfRequested(flags, outcome.envelope, reporter);
+        return outcome.exitCode;
+      });
+    }
+    throw new CliError({ code: "USAGE", message: `未知子命令 packages ${sub ?? ""}`, exitCode: 2, hint: "可用：show / edit-file / confirm" });
+  }
+  if (group === "snapshot") {
+    if (sub === "preview") {
+      return await withClient(subRest, new Set(["project"]), async (client, _global, flags, _positionals, reporter) => {
+        const outcome = await snapshotPreviewCommand(client, requireStringFlag(flags, "project"), { cwd: context.cwd, reporter });
+        emitJsonIfRequested(flags, outcome.envelope, reporter);
+        return outcome.exitCode;
+      });
+    }
+    if (sub === "freeze") {
+      return await withClient(subRest, new Set(["project", "note"]), async (client, _global, flags, _positionals, reporter) => {
+        const outcome = await snapshotFreezeCommand(client, requireStringFlag(flags, "project"), {
+          cwd: context.cwd, reporter,
+          ...(optionalStringFlag(flags, "note") !== undefined ? { note: optionalStringFlag(flags, "note") } : {}),
+        });
+        emitJsonIfRequested(flags, outcome.envelope, reporter);
+        return outcome.exitCode;
+      });
+    }
+    if (sub === "list") {
+      return await withClient(subRest, new Set(["project"]), async (client, _global, flags, _positionals, reporter) => {
+        const outcome = await snapshotListCommand(client, requireStringFlag(flags, "project"), { cwd: context.cwd, reporter });
+        emitJsonIfRequested(flags, outcome.envelope, reporter);
+        return outcome.exitCode;
+      });
+    }
+    throw new CliError({ code: "USAGE", message: `未知子命令 snapshot ${sub ?? ""}`, exitCode: 2, hint: "可用：preview / freeze / list" });
+  }
+  if (group === "facts") {
+    if (sub === "decide") {
+      return await withClient(subRest, new Set(["project", "exclude", "include", "reason"]), async (client, _global, flags, _positionals, reporter) => {
+        const outcome = await factsDecideCommand(client, requireStringFlag(flags, "project"), {
+          ...(optionalListFlag(flags, "exclude") !== undefined ? { exclude: optionalListFlag(flags, "exclude") } : {}),
+          ...(optionalListFlag(flags, "include") !== undefined ? { include: optionalListFlag(flags, "include") } : {}),
+          ...(optionalStringFlag(flags, "reason") !== undefined ? { reason: optionalStringFlag(flags, "reason") } : {}),
+        }, { cwd: context.cwd, reporter });
+        emitJsonIfRequested(flags, outcome.envelope, reporter);
+        return outcome.exitCode;
+      });
+    }
+    throw new CliError({ code: "USAGE", message: `未知子命令 facts ${sub ?? ""}`, exitCode: 2, hint: "可用：decide" });
+  }
+  if (group === "method-facts") {
+    if (sub === "status") {
+      return await withClient(subRest, new Set(["project"]), async (client, _global, flags, _positionals, reporter) => {
+        const outcome = await methodFactsStatusCommand(client, requireStringFlag(flags, "project"), { cwd: context.cwd, reporter });
+        emitJsonIfRequested(flags, outcome.envelope, reporter);
+        return outcome.exitCode;
+      });
+    }
+    if (sub === "confirm") {
+      return await withClient(subRest, new Set(["project", "facts-file", "method-version", "note"]), async (client, _global, flags, _positionals, reporter) => {
+        const outcome = await methodFactsConfirmCommand(client, requireStringFlag(flags, "project"), {
+          factsFile: requireStringFlag(flags, "facts-file"),
+          ...(optionalStringFlag(flags, "method-version") !== undefined ? { methodVersion: optionalStringFlag(flags, "method-version") } : {}),
+          ...(optionalStringFlag(flags, "note") !== undefined ? { note: optionalStringFlag(flags, "note") } : {}),
+        }, { cwd: context.cwd, reporter });
+        emitJsonIfRequested(flags, outcome.envelope, reporter);
+        return outcome.exitCode;
+      });
+    }
+    if (sub === "revoke") {
+      return await withClient(subRest, new Set(["project", "reason"]), async (client, _global, flags, _positionals, reporter) => {
+        const outcome = await methodFactsRevokeCommand(client, requireStringFlag(flags, "project"), requireStringFlag(flags, "reason"), { cwd: context.cwd, reporter });
+        emitJsonIfRequested(flags, outcome.envelope, reporter);
+        return outcome.exitCode;
+      });
+    }
+    throw new CliError({ code: "USAGE", message: `未知子命令 method-facts ${sub ?? ""}`, exitCode: 2, hint: "可用：status / confirm / revoke" });
+  }
+  throw new CliError({ code: "USAGE", message: `未知子命令组：experiments ${group}`, exitCode: 2 });
 }
 
 /** 公共装配：解析参数 → 构建 client → 执行回调 → JSON 输出 */
@@ -215,10 +391,10 @@ import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 /**
- * 入口检测：优先 import.meta.main（Node 20.16+/22.3+ 规范方式，本包 engines
- * 全部覆盖）；对未提供该字段的更老运行时回退 realpath 比较——npm 从本地目录
- * 全局安装会在 Windows 生成 junction（argv[1] 是 junction 路径、
- * import.meta.url 是真实路径），直接字符串比较会误判为「被 import」而静默不执行。
+ * 入口检测：优先 import.meta.main（Node 20.16+/22.3+ 规范方式）；对更老版本
+ * 回退 realpath 比较——npm 从本地目录全局安装会在 Windows 生成 junction
+ * （argv[1] 是 junction 路径、import.meta.url 是真实路径），直接字符串比较会
+ * 误判为「被 import」而静默不执行。
  */
 const isEntry = detectEntry();
 
