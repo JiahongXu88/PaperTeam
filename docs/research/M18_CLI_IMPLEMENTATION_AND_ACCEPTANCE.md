@@ -148,7 +148,7 @@ ReviewContextBuilder 的受控上下文，复用既有 Evidence 服务）。
 | M18_AGENT_INTEROP | COMPLETE | 外部脚本仅经命令参数/stdout/stderr/退出码/ID/路径完成编排 |
 | M18_REVIEW_EVIDENCE_LINK | NOT_SUPPORTED（如实） | §4.4 |
 | REGRESSION_STATUS | PASS | 全仓 typecheck/build/test exit 0（backend + frontend + cli 39 例） |
-| CI_HEAD_GATE | （最终 HEAD 复核后填） | 826f85f CI + Linux Integration |
+| CI_HEAD_GATE | **PASS** | 最终 HEAD 937a957：CI run 49065201045 success + Linux Integration run 49065200905 success（826f85f CI 亦 success；其 LI 被后续推送按并发组取消，属预期） |
 | USER_PAPER_REVIEW | PENDING（固定） | 真实稿件与授权渠道未提供；不适用合成验收置 PASS |
 
 ## 6. 已知边界与不做项
