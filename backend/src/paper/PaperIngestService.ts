@@ -134,6 +134,7 @@ export class PaperIngestService {
         projectId,
         documentId: "paper-1",
         ...(assembled.title !== undefined ? { title: assembled.title } : {}),
+        ...(assembled.englishTitle !== undefined ? { englishTitle: assembled.englishTitle } : {}),
         originalFileName: fileName,
         bytes,
         sha256: sha,
@@ -158,8 +159,13 @@ export class PaperIngestService {
         ...(assembled.referencesSectionId !== undefined
           ? { referencesSectionId: assembled.referencesSectionId }
           : {}),
+        ...(assembled.layout !== undefined ? { layout: assembled.layout } : {}),
         ingestedAt: this.now().toISOString(),
       };
+      // 组装时的降级说明（版面分析失败 / 丢字后退回块文本组装）：如实记录，不中断入库
+      for (const note of assembled.notes) {
+        this.log(`[paper] projectId=${projectId} 组装降级：${note}`);
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       await this.store.saveStage(projectId, {

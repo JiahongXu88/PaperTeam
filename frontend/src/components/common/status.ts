@@ -45,6 +45,34 @@ export const METADATA_STATUS_STYLES: Record<string, StatusStyle> = {
 };
 
 /**
+ * 引用真实性状态文案（逐条记录）。记录带检索覆盖信息（v5）时按后端结论点明依据：
+ *   经完整查询无匹配（各来源都回答了）/ 无匹配（部分来源未回答）/
+ *   未核验（查询不充分）/ 未核验（检索不完整）；
+ * 旧记录（无 lookupCoverage）保持原标签。前端只消费后端结论，不对任何文献做特判。
+ * 与后端 ReviewReportExporter 的 citationStatusLabel 保持一致。
+ */
+export function metadataStatusText(record: { status: string; lookupCoverage?: { outcome?: string } }): string {
+  const base = METADATA_STATUS_STYLES[record.status]?.label ?? record.status;
+  const outcome = record.lookupCoverage?.outcome;
+  if (outcome === undefined) {
+    return base;
+  }
+  if (record.status === "NOT_FOUND") {
+    if (outcome === "complete_no_match") {
+      return "经完整查询无匹配";
+    }
+    return outcome === "no_answer" || outcome === "query_degraded" ? "未核验（检索不完整）" : "无匹配（部分来源未回答）";
+  }
+  if (record.status === "UNRESOLVED") {
+    return outcome === "query_degraded" ? "未核验（查询不充分）" : "未核验（检索不完整）";
+  }
+  if (record.status === "PROVIDER_ERROR") {
+    return "未核验（检索不完整）";
+  }
+  return base;
+}
+
+/**
  * (atomic claim, citation group) 语义核验 verdict（v4）。
  * INSUFFICIENT_EVIDENCE 视觉等级刻意弱于 UNSUPPORTED/CONTRADICTED（中性色）：
  * 它只表示自动核验无法判断，不是论文问题。

@@ -11,6 +11,7 @@
  */
 
 import type { PaperSectionSummary } from "./sectionSummary.js";
+import type { PaperLayoutLedger, PaperTextRole } from "./layoutTypes.js";
 
 /** 解析器运行信息（PaperDocument.parse） */
 export interface PaperParseInfo {
@@ -35,7 +36,11 @@ export interface PaperPage {
   charCount: number;
 }
 
-/** 章节区间（来源优先级：PDF outline(TOC) > 标题正则 > 整档兜底） */
+/**
+ * 章节区间（来源优先级：PDF outline(TOC) > 标题正则 > 整档兜底）。
+ * front-matter：正文之前由版面分析合成的逻辑节（题名 / 摘要 / 关键词）——PDF 只有
+ * 版面几何时才会产生；它让中英文摘要各自有独立 ID，不再被归进第一节正文。
+ */
 export interface PaperSection {
   sectionId: string;
   title: string;
@@ -44,7 +49,15 @@ export interface PaperSection {
   pageStart: number;
   pageEnd: number;
   charCount: number;
-  source: "toc" | "heading-pattern" | "whole-document";
+  source: "toc" | "heading-pattern" | "whole-document" | "front-matter";
+}
+
+/** chunk 内一个逻辑文本单元的位置：页码 + chunk.text 内的字符区间（左闭右开） */
+export interface PaperChunkUnit {
+  page: number;
+  start: number;
+  end: number;
+  role?: PaperTextRole;
 }
 
 /** Review 的最小输入单位：带页码 provenance 的文本块 */
@@ -57,6 +70,12 @@ export interface PaperChunk {
   sectionId: string;
   text: string;
   charCount: number;
+  /**
+   * 组成该 chunk 的逻辑文本单元（段落 / 标题 / 表格 …）的逐条位置。首尾相接覆盖
+   * 整个 text；跨页单元按页拆开，所以任一偏移都能落到它真正所在的页。
+   * 旧产物 / 无版面几何的解析没有此字段。
+   */
+  units?: PaperChunkUnit[];
 }
 
 /**
@@ -98,6 +117,8 @@ export interface PaperDocument {
   /** 项目内最终 PDF 的逻辑 id（第一版单文档：固定 "paper-1"） */
   documentId: string;
   title?: string;
+  /** 英文题名（中文论文的双语题名；英文论文或无版面几何时缺省） */
+  englishTitle?: string;
   /** 解析器提取的论文摘要原文（M4.8 重建用；部分版式无摘要 → 缺省） */
   abstract?: string;
   originalFileName: string;
@@ -110,6 +131,8 @@ export interface PaperDocument {
   chunks: PaperChunk[];
   abstractSectionId?: string;
   referencesSectionId?: string;
+  /** 版面分析台账（页眉页脚移除记录等；旧产物没有此字段） */
+  layout?: PaperLayoutLedger;
   ingestedAt: string;
 }
 
@@ -176,7 +199,7 @@ export function isPaperSection(value: unknown): PaperSection | undefined {
     pageStart === undefined ||
     pageEnd === undefined ||
     level === undefined ||
-    (source !== "toc" && source !== "heading-pattern" && source !== "whole-document")
+    (source !== "toc" && source !== "heading-pattern" && source !== "whole-document" && source !== "front-matter")
   ) {
     return undefined;
   }
@@ -219,7 +242,30 @@ export function isPaperChunk(value: unknown): PaperChunk | undefined {
     sectionId,
     text,
     charCount: readNumber(value, "charCount") ?? text.length,
+    ...(readChunkUnits(value["units"]) !== undefined ? { units: readChunkUnits(value["units"])! } : {}),
   };
+}
+
+/** chunk.units 防御性读取：任一条不合法 → 整体丢弃（退回页级 provenance） */
+function readChunkUnits(value: unknown): PaperChunkUnit[] | undefined {
+  if (!Array.isArray(value) || value.length === 0) {
+    return undefined;
+  }
+  const units: PaperChunkUnit[] = [];
+  for (const entry of value) {
+    if (!isRecord(entry)) {
+      return undefined;
+    }
+    const page = readNumber(entry, "page");
+    const start = readNumber(entry, "start");
+    const end = readNumber(entry, "end");
+    if (page === undefined || start === undefined || end === undefined || start < 0 || end <= start) {
+      return undefined;
+    }
+    const role = readString(entry, "role");
+    units.push({ page, start, end, ...(role !== undefined ? { role: role as PaperTextRole } : {}) });
+  }
+  return units;
 }
 
 /** PaperDocument 防御性读取：关键结构缺失返回 null（调用方决定重建 / 报错） */
@@ -275,6 +321,7 @@ export function readPaperDocument(value: unknown): PaperDocument | null {
     ...(abstract !== undefined ? { abstract } : {}),
     documentId,
     ...(readString(value, "title") !== undefined ? { title: readString(value, "title") } : {}),
+    ...(readString(value, "englishTitle") !== undefined ? { englishTitle: readString(value, "englishTitle") } : {}),
     originalFileName,
     bytes: readNumber(value, "bytes") ?? 0,
     sha256,
@@ -288,6 +335,7 @@ export function readPaperDocument(value: unknown): PaperDocument | null {
     ...(readString(value, "referencesSectionId") !== undefined
       ? { referencesSectionId: readString(value, "referencesSectionId") }
       : {}),
+    ...(isRecord(value["layout"]) ? { layout: value["layout"] as unknown as PaperLayoutLedger } : {}),
     ingestedAt,
   };
 }

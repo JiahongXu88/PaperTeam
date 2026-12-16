@@ -24,8 +24,19 @@ export interface ReferenceEntry {
   /** 条目原文（解析与指纹的依据） */
   rawText: string;
   title?: string;
+  /**
+   * 检索用标题备选形态（v5 起增量字段）：行尾断词位置保留连字符的写法
+   * （"Byte-track: …"）——主标题按拼合形态存储（"Bytetrack: …"），两种写法哪个能被
+   * 学术库检索命中由 query plan 逐个尝试，不在提取期猜。
+   */
+  titleAlternatives?: string[];
   authors?: string[];
+  /** 出版年（刊期 / 卷期年份；只有在线发表年份时取在线年份） */
   year?: number;
+  /** 在线发表（online-first / 网络出版）年份；条目带 "Online … / Published online … / Epub …" 标注时才有 */
+  onlineYear?: number;
+  /** 在线发表日期（ISO YYYY-MM-DD；标注里的日期可解析时才有） */
+  onlineDate?: string;
   venue?: string;
   /** 归一化 DOI（小写、无 doi: 前缀） */
   doi?: string;
@@ -79,8 +90,10 @@ export type ScholarlyProvider = "crossref" | "openalex" | "semantic-scholar" | "
  *   scholarly_paper  学术论文——Crossref/OpenAlex/S2/arXiv 核验（默认）
  *   software         软件/模型（如 Ultralytics YOLO11，无正式 paper）——官方
  *                    repository / documentation 核验；学术库未收录 ≠ 不存在
- *   dataset / documentation / web_resource  预留（本轮只做类型建模，
- *                    暂无独立 resolver；推断保守，不会误标）
+ *   dataset          数据集（v5 起：GB/T 文献类型标识 [DS]/[DB] 或数据仓储 DOI 前缀）——
+ *                    仍走学术库核验，但允许匹配 dataset 类型的记录（论文引用不允许）
+ *   documentation / web_resource  预留（本轮只做类型建模，暂无独立 resolver；
+ *                    推断保守，不会误标）
  *   unknown          无可判信号
  */
 export type ReferenceKind =
@@ -93,6 +106,15 @@ export type ReferenceKind =
 
 /** canonical 来源（学术库 + 软件权威源） */
 export type CanonicalSourceProvider = ScholarlyProvider | "github" | "aminer";
+
+/**
+ * 学术库记录的类型（v5 起增量字段；旧记录缺省 = 未知）：
+ *   article   正式发表的学术作品（期刊 / 会议论文、书章、专著、报告…）
+ *   preprint  预印本（arXiv 记录、Crossref posted-content、OpenAlex preprint）
+ *   dataset   数据集（OpenAlex dataset、Crossref dataset）——不能 satisfy 论文引用
+ *   other     其它非论文类型（paratext / peer-review / grant / journal-issue…）
+ */
+export type CanonicalRecordType = "article" | "preprint" | "dataset" | "other";
 
 /** 软件类 canonical 的权威来源信息（repository / 官方文档） */
 export interface SoftwareSourceRecord {
@@ -114,6 +136,10 @@ export interface CanonicalPaperRecord {
   title?: string;
   authors?: string[];
   year?: number;
+  /** 在线发表年份（Crossref published-online 等）；与 year 的 online-first / 刊期差异合法 */
+  onlineYear?: number;
+  /** 记录类型（v5 起增量字段；dataset 不能 satisfy 论文引用，preprint 与正式版互为版本对） */
+  recordType?: CanonicalRecordType;
   venue?: string;
   doi?: string;
   arxivId?: string;
@@ -133,7 +159,9 @@ export interface CanonicalPaperRecord {
  *   NOT_FOUND          多源检索成功但均无匹配（检索本身没失败）
  *   PROVIDER_ERROR     核验暂未完成——timeout/429/5xx/network（绝不等于 NOT_FOUND，
  *                      不参与 not-found vote；下次核验自动重试）
- *   UNRESOLVED         旧记录的同类语义（v3 前的 PROVIDER_ERROR），仅用于读取兼容
+ *   UNRESOLVED         旧记录的同类语义（v3 前的 PROVIDER_ERROR），仅用于读取兼容；
+ *                      v5 起也用于「查询不充分」（lookupCoverage.outcome=query_degraded）：
+ *                      可查字段太少 / 标题像出版项——无匹配不构成证据，不判 NOT_FOUND
  */
 export type CitationMetadataStatus =
   | "VERIFIED"
@@ -194,6 +222,34 @@ export interface CitationVerificationRecord {
   };
   /** 可重试失败的最早可重试时间（ISO 8601；冷却截止） */
   retryNotBefore?: string;
+  /**
+   * 检索覆盖（v5 起，增量字段；旧记录缺省）：NOT_FOUND / UNRESOLVED 背后的检索到底做得多完整。
+   * 「查询本身不充分」「部分来源没能回答」「各来源都回答了但无匹配」是三种不同的事实，
+   * 不能都显示成同一句「未找到」。
+   */
+  lookupCoverage?: CitationLookupCoverage;
+}
+
+export type CitationLookupCoverageOutcome =
+  /** 各来源都成功回答，且查询充分：确实无匹配 */
+  | "complete_no_match"
+  /** 有来源给出无匹配，但另有来源出错 / 超时 / 限流而没能回答 */
+  | "partial_no_match"
+  /** 查询本身不充分（可查字段太少或条目解析质量差）：无匹配不构成证据 */
+  | "query_degraded"
+  /** 没有任何来源给出结论（全部出错，或没有任何来源能回答此类查询） */
+  | "no_answer";
+
+export interface CitationLookupCoverage {
+  outcome: CitationLookupCoverageOutcome;
+  /** 给出权威「无匹配」的来源数 */
+  notFoundProviders: number;
+  /** 出错 / 超时 / 限流而未能回答的来源数 */
+  erroredProviders: number;
+  /** 给出候选但因身份 / 类型不符被拒绝的来源数 */
+  rejectedProviders?: number;
+  /** 人读依据（进了报告与界面；不替用户下「文献不存在」的结论） */
+  note: string;
 }
 
 // ---- Layer 2：semantic verification（(claim, citation) 单记录） ----

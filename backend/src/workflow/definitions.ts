@@ -257,6 +257,8 @@ import type { ReviewContextBuilder, CitationContextEntry } from "../paper/Review
 import { disconfirmBuildFindings, repairCitationSyntax } from "../citation/citationSyntax.js";
 import { SectionReviewService, SECTION_REVIEW_INSTRUCTION, SECTION_BATCH_REVIEW_INSTRUCTION } from "../paper/SectionReviewService.js";
 import { FullPaperReviewService } from "../paper/FullPaperReviewService.js";
+import { groundFindings } from "../paper/findingGrounding.js";
+import { buildTextCoverage, capabilityBoundary, REVIEW_NOT_EVALUATED } from "../paper/reviewCoverage.js";
 import { buildPriorityView } from "../review/priorityView.js";
 import { SectionReviewScheduler, type SectionReviewJob } from "../paper/SectionReviewScheduler.js";
 import { readFindings, type FindingCategory, type FindingSeverity } from "../review/finding.js";
@@ -10281,20 +10283,33 @@ function reviewSectionsStage(services: WorkflowServices): StageSpec {
       const callouts = await services.paper.store.loadCallouts<CitationCallout>(ctx.projectId);
       const references = await services.paper.store.loadReferences<ReferenceEntry>(ctx.projectId);
       const metadataRecords = await services.paper.citationIntegrity.listMetadataRecords(ctx.projectId);
-      const statusByReference = new Map(metadataRecords.map((record) => [record.referenceId, record.status]));
+      const recordByReference = new Map(metadataRecords.map((record) => [record.referenceId, record]));
       const rawTextByReference = new Map(references.map((entry) => [entry.referenceId, entry.rawText]));
+      // 引用上下文带上状态解释（字段差异 / 检索覆盖 / 失败原因）：审稿模型据此区分
+      // 「检索完整无匹配」「检索不完整」「核验未完成」，不再只看到一个裸状态码
       const citationsOf = (sectionId: string): CitationContextEntry[] =>
         callouts
           .filter((callout) => callout.sectionId === sectionId)
           .flatMap((callout) => callout.references)
           .filter((relation) => relation.referenceId !== undefined)
-          .map((relation) => ({
-            referenceId: relation.referenceId!,
-            rawText: rawTextByReference.get(relation.referenceId!) ?? relation.label,
-            ...(statusByReference.get(relation.referenceId!) !== undefined
-              ? { status: String(statusByReference.get(relation.referenceId!)) }
-              : {}),
-          })) as CitationContextEntry[];
+          .map((relation) => {
+            const record = recordByReference.get(relation.referenceId!);
+            return {
+              referenceId: relation.referenceId!,
+              rawText: rawTextByReference.get(relation.referenceId!) ?? relation.label,
+              ...(record !== undefined
+                ? {
+                    status: String(record.status),
+                    ...(record.mismatches !== undefined && record.mismatches.length > 0
+                      ? { mismatches: record.mismatches.map((mismatch) => ({ ...mismatch })) }
+                      : {}),
+                    ...(record.lookupCoverage !== undefined ? { lookupCoverage: { ...record.lookupCoverage } } : {}),
+                    ...(record.error !== undefined ? { error: record.error } : {}),
+                    ...(record.probableFabrication ? { probableFabrication: true } : {}),
+                  }
+                : {}),
+            };
+          });
 
       // M15.13 A2：调用分配模式（sectionReviewMode，随 run request 持久化）。
       //   per-section（缺省 = 旧行为）：每节一次调用；
@@ -10386,6 +10401,8 @@ function reviewSectionsStage(services: WorkflowServices): StageSpec {
         // M15.13 A2：批式调用分配（batched-small 时 >0；per-section 恒 0）
         reviewCalls: jobs.length,
         batchGroups,
+        // 逐节终态（正文覆盖清单按章节记账的事实源；旧 checkpoint 无此字段）
+        reviewedSections: result.reviewed,
         failedSections: result.failedSections,
         findingsTotal: result.findings.length,
         parseFailures: result.parseFailures,
@@ -10406,6 +10423,8 @@ function reviewSectionsStage(services: WorkflowServices): StageSpec {
         })(),
         // 性能画像：并发度 / 队列等待 / wall vs sum-duration（run checkpoint 持久化）
         concurrencyTelemetry: result.telemetry,
+        // 每个调用单元的 context ledger（实际字数 / 预算 / 截断省略；run checkpoint 持久化，可审计）
+        contextLedgers: result.contextLedgers,
       };
     },
     // DoD 由 review.aggregate 的文件级校验兜底（verifyDod 运行时本次产出
@@ -10496,6 +10515,24 @@ function reviewAggregateStage(services: WorkflowServices): StageSpec {
       // 历史遗留的 claim records 汇总成本轮语义统计——按轮隔离，旧记录只属于旧轮
       const citationSemanticMode = readSemanticMode(ctx.state.request);
 
+      // 确定性 grounding（零模型）：claimText 按 chunk.units 校正真实页码、版面残留嫌疑打标签、
+      // 同根因重复聚类——只加 additive 字段，不改原始 page / claimText，不删任何 finding
+      const document = await services.paper.store.loadDocument(ctx.projectId);
+      const grounded = groundFindings(findings, document, { withClusters: true });
+      findings = grounded.findings;
+
+      // 正文覆盖清单：按字符记账（reviewed + skipped + failed = total），未审阅章节逐条列原因
+      const textCoverage = buildTextCoverage({
+        document,
+        reviewedSectionIds: readStringList(sections["reviewedSections"]),
+        failedSectionIds: readStringList(sections["failedSections"]) ?? [],
+        minSectionChars: MIN_REVIEW_SECTION_CHARS,
+        sectionLimit:
+          services.review.reviewSectionLimit > 0
+            ? Math.min(services.review.reviewSectionLimit, MAX_REVIEW_SECTIONS)
+            : MAX_REVIEW_SECTIONS,
+      });
+
       const bySeverity: Record<FindingSeverity, number> = { critical: 0, major: 0, minor: 0, info: 0 };
       const byCategory: Partial<Record<FindingCategory, number>> = {};
       const bySource: Record<string, number> = {};
@@ -10560,6 +10597,16 @@ function reviewAggregateStage(services: WorkflowServices): StageSpec {
                 ? Number(sections["sectionsReviewed"] ?? 0) + Number(sections["skippedSections"] ?? 0) >=
                   Number(sections["sectionsTotal"] ?? 0)
                 : false,
+            // additive（M18 快速 Review 修复）：正文覆盖清单 / 未评估项 / 本次 run 的能力边界。
+            // 上面的章节计数字段保留不变——章节计数不等于文本覆盖，渲染端分开表述。
+            ...(textCoverage !== undefined ? { textCoverage } : {}),
+            notEvaluated: [...REVIEW_NOT_EVALUATED],
+            capabilityBoundary: capabilityBoundary(citationSemanticMode),
+          },
+          // 同根因聚类概况（findings 全量保留；duplicateOf 见各条 finding）
+          clusters: {
+            total: grounded.clusters.length,
+            duplicateFindings: findings.filter((finding) => finding.duplicateOf !== undefined).length,
           },
         },
         citationIntegrity: {
@@ -15640,6 +15687,15 @@ function dropStageResult(state: WorkflowState, stageId: string): void {
 function countCompletions(state: WorkflowState, stageId: string): number {
   return state.stageHistory.filter((record) => record.stageId === stageId && record.status === "completed")
     .length;
+}
+
+/** checkpoint JSON 里的字符串列表（损坏 / 缺失 → undefined；不盲信结构） */
+function readStringList(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  const list = value.filter((entry): entry is string => typeof entry === "string" && entry !== "");
+  return list.length === value.length ? list : undefined;
 }
 
 function lastCompletionIndex(state: WorkflowState, stageId: string): number {

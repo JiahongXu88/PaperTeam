@@ -21,7 +21,13 @@ import { fileURLToPath } from "node:url";
 import { PdfParseFailedError, PdfParserUnavailableError } from "../errors.js";
 import { PdfToolchain, pdfToolchainHint, type PdfToolchainStatus } from "./pdfToolchain.js";
 
-/** 解析器原始输出（Python 工具 JSON 协议，业务层只消费经校验的字段） */
+/**
+ * 解析器原始输出（Python 工具 JSON 协议，业务层只消费经校验的字段）。
+ *
+ * 版面几何（pageSizes / tocAnchors / 块内 lines）是增量字段：旧脚本、测试替身和
+ * 旧产物都可以不带——没有几何时 assemblePaper 走原来的「块流」组装；带几何时由
+ * layoutAnalysis.ts 做页眉识别 / 段落重组 / 锚点章节归属（见 readGeometry 的校验）。
+ */
 export interface RawPdfExtraction {
   ok: true;
   parser: { id: string; version?: string };
@@ -29,9 +35,39 @@ export interface RawPdfExtraction {
   title: string;
   abstract: string;
   toc: Array<[number, string, number]>;
-  blocks: Array<{ page: number; text: string }>;
+  /** 与 toc 一一对应的书签跳转锚点（未旋转页、左上角原点）；解析不出来为 null */
+  tocAnchors?: Array<{ page: number; x: number; y: number } | null>;
+  /** 每页宽高（与文本提取同一坐标系） */
+  pageSizes?: Array<{ w: number; h: number }>;
+  blocks: RawPdfBlock[];
   totalChars: number;
   notes: string[];
+}
+
+/** 文本块（text = 行以 \n 连接；有几何时带 bbox 与行级 lines） */
+export interface RawPdfBlock {
+  page: number;
+  text: string;
+  bbox?: [number, number, number, number];
+  lines?: RawPdfLine[];
+}
+
+/**
+ * 行级几何事实（pymupdf dict line 的忠实观测，键名为工具协议的紧凑形式）：
+ * t 文本 / b bbox / s 行主字号 / f 主字号 span 的字体标记（bit 4 = 粗体）/
+ * m 数学专用字体字符占比 / o 主字号 span 的基线原点 / sc 上下标区间 [起, 止, 1|-1] /
+ * seg 行内被大间隙拆开的片段 [x0, x1, 文本] / rot 非水平书写方向。
+ */
+export interface RawPdfLine {
+  t: string;
+  b: [number, number, number, number];
+  s: number;
+  f: number;
+  m?: number;
+  o?: [number, number];
+  sc?: Array<[number, number, 1 | -1]>;
+  seg?: Array<[number, number, string]>;
+  rot?: 1;
 }
 
 export interface PdfParser {
@@ -194,9 +230,12 @@ export class PyMuPdfParser implements PdfParser {
           )
         : [],
       blocks: blocks.filter(
-        (block): block is { page: number; text: string } =>
+        (block): block is RawPdfBlock =>
           isRecord(block) && typeof block["page"] === "number" && typeof block["text"] === "string",
       ),
+      // 版面几何原样透传（形状校验在 layoutAnalysis.readGeometry：不合法 → 退回块流组装）
+      ...(Array.isArray(record["pageSizes"]) ? { pageSizes: record["pageSizes"] as RawPdfExtraction["pageSizes"] } : {}),
+      ...(Array.isArray(record["tocAnchors"]) ? { tocAnchors: record["tocAnchors"] as RawPdfExtraction["tocAnchors"] } : {}),
       totalChars: typeof record["totalChars"] === "number" ? record["totalChars"] : 0,
       notes: Array.isArray(record["notes"])
         ? record["notes"].filter((note): note is string => typeof note === "string")

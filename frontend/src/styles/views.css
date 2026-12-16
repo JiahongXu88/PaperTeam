@@ -1515,6 +1515,12 @@
   color: var(--warning);
 }
 
+/* 检索覆盖说明（无匹配 / 未核验结论所依据的来源回答情况；中性色，不是告警） */
+.ref-coverage {
+  font-size: var(--fs-meta);
+  line-height: 1.5;
+}
+
 .ref-page {
   font-size: var(--fs-label);
   color: var(--text-faint);

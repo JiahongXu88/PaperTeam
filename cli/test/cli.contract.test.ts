@@ -121,7 +121,17 @@ async function advanceRun(run: MockRun): Promise<void> {
       sectionsTotal: 3,
       findingsTotal: 2,
       bySeverity: { critical: 1, minor: 1 },
-      coverage: { reviewableSections: 3, reviewed: 3, skipped: 0, failed: 0, complete: true },
+      coverage: {
+        reviewableSections: 3,
+        reviewed: 3,
+        skipped: 0,
+        failed: 0,
+        complete: true,
+        // 正文覆盖清单 + 未评估项 + 本次 run 的能力边界（与 Web / 导出同一 schema）
+        textCoverage: { totalTextChars: 9000, reviewedChars: 9000, skippedChars: 0, failedChars: 0, unreviewed: [] },
+        notEvaluated: ["visual-content"],
+        capabilityBoundary: { citationSemanticVerification: "off", researchEvidenceConnected: false, visualContentEvaluated: false },
+      },
     },
     citationIntegrity: {},
     findings: [],
@@ -335,6 +345,10 @@ describe("review 状态机与输出契约", () => {
     expect(reportJson["kind"]).toBe("existing_paper_review");
     const coverage = (parsed["report"] as Record<string, unknown>)["coverage"] as Record<string, unknown>;
     expect(coverage["notEvaluated"]).toContain("visual_layout");
+    // 正文覆盖清单与报告自带的能力边界原样透出（CLI 不改数字；notEvaluated = CLI 恒列 ∪ 报告自带）
+    expect(coverage["textCoverage"]).toEqual({ totalTextChars: 9000, reviewedChars: 9000, skippedChars: 0, failedChars: 0, unreviewed: [] });
+    expect(coverage["notEvaluated"]).toContain("visual-content");
+    expect(coverage["capabilityBoundary"]).toEqual({ citationSemanticVerification: "off", researchEvidenceConnected: false, visualContentEvaluated: false });
   });
 
   it("导出幂等：同 run 再导出（review export）→ 不覆盖、退出 0", async () => {

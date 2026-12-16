@@ -5,6 +5,7 @@ import {
   METADATA_STATUS_STYLES,
   REFERENCE_KIND_LABELS,
   SEMANTIC_VERDICT_STYLES,
+  metadataStatusText,
   statusStyleOf,
 } from "../common/status.js";
 import {
@@ -215,6 +216,7 @@ export function CitationsPanel({ projectId }: { projectId: string }) {
     <div className="citations-panel">
       <p className="integrity-explain">
         两层核验：① 文献真实性——用外部学术库确定性比对；② 文献是否支持论断——基于真实检索证据的语义核验。
+        真实性核验只比对题名 / 作者 / 年份 / 标识符等元数据，不代表该引用在语义上支持正文论断。
         查无此文不等于捏造，证据不足不等于不支持。
       </p>
 
@@ -441,10 +443,19 @@ function ReferenceRow({ reference, record }: { reference: ReferenceView; record?
             差异：{record.mismatches.map((m) => `${m.field}：文中 ${m.expected ?? "?"}，库中 ${m.actual ?? "?"}${m.note !== undefined ? `（${m.note}）` : ""}`).join("；")}
           </span>
         ) : null}
+        {record?.lookupCoverage !== undefined ? (
+          <span className="ref-coverage muted" title="该结论所依据的检索覆盖（哪些来源回答了、哪些没能回答）">
+            检索覆盖：{record.lookupCoverage.note}
+          </span>
+        ) : null}
         {record !== undefined ? <VerificationDetails record={record} /> : null}
       </div>
       <div className="gutter-side">
-        {statusStyle !== undefined ? <span className={`status status-tone-${statusStyle.tone}`}>{statusStyle.label}</span> : <span className="status">未核验</span>}
+        {record !== undefined ? (
+          <span className={`status${statusStyle !== undefined ? ` status-tone-${statusStyle.tone}` : ""}`}>{metadataStatusText(record)}</span>
+        ) : (
+          <span className="status">未核验</span>
+        )}
         <span className="ref-page" title="所在页">
           p{reference.page}
         </span>

@@ -1,0 +1,84 @@
+% PaperTeam 合成回归夹具（原创虚构内容）：无页眉、无页码，每节另起一页
+% （节标题位于各页顶端同一基线）。反向验证用途：页顶的真实标题、表内数字、
+% 公式编号、独立成行的短句都不得被当作页眉页脚删除。
+\documentclass[12pt,a4paper,fontset=fandol]{ctexart}
+\usepackage[top=2.37cm,bottom=2.6cm,left=2.4cm,right=2.4cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage[hidelinks]{hyperref}
+\pagestyle{empty}
+\setlength{\parskip}{0pt}
+
+\begin{document}
+
+\begin{center}
+{\heiti\fontsize{18pt}{28pt}\selectfont 校园快递柜取件时长的分阶段估计\par}
+\end{center}
+\vspace{0.4em}
+
+\noindent{\heiti\small 摘要}\quad {\small 本文把一次取件拆分为寻件、扫码和离柜三个阶段，用阶段时长之和估计单次服务时间，并据此估计队长。基于某校区十二周的自助柜日志，本文比较了先到先服务与按包裹体积分柜两种策略，高峰时段的平均等待时间由 4.85 分钟降至 3.62 分钟。\par}
+
+\par\vspace{0.6em}\noindent{\heiti 关键词}\quad 快递柜；排队估计；柜口调度\par
+
+\section{引言}
+\label{sec:intro}
+
+校园快递柜在课间和午休时段承担了全天大部分的取件量。学生往往在下课后的十分钟内集中到达，柜前的排队长度会在短时间内迅速上升，随后又随着人流散去而回落。一次取件所需的时间并非常数，它与包裹的大小有关。
+
+\newpage
+\section{方法}
+\label{sec:method}
+
+记第 $k$ 次取件的服务时间为 $T_k$，三个阶段的时长分别为 $t^{\mathrm{s}}_k$、$t^{\mathrm{c}}_k$ 和 $t^{\mathrm{l}}_k$。服务时间写成三段之和：
+\begin{equation}
+  T_k = t^{\mathrm{s}}_k + t^{\mathrm{c}}_k + t^{\mathrm{l}}_k .
+  \label{eq:service}
+\end{equation}
+其中寻件阶段与柜格数量 $N$ 有关，离柜阶段与柜口宽度 $w$ 有关。
+
+表~\ref{tab:small} 列出三个阶段在某一周内的平均时长。离柜阶段的时长分散最大，寻件阶段次之，扫码阶段的时长几乎不受包裹大小影响。
+
+\begin{table}[htbp]
+  \centering
+  \caption{各阶段的平均时长（秒）与样本量。}
+  \label{tab:small}
+  \begin{tabular}{lccc}
+    \toprule
+    阶段 & 平均时长（秒） & 标准差 & 样本量 \\
+    \midrule
+    寻件 & 21 & 9 & 4021 \\
+    扫码 & 6 & 2 & 4021 \\
+    离柜 & 18 & 11 & 4021 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\newpage
+\section{实验}
+\label{sec:experiments}
+
+实验使用某校区十二周的自助柜日志，共包含 48,210 条取件记录。本文按周划分数据：前十周用于估计阶段时长，后两周用于评价。评价指标为高峰时段的平均等待时间、队长 P95 和超时次数。
+
+\begin{table}[b]
+  \centering
+  \caption{两种策略的高峰时段表现（与页码同值的单元格用于反向验证）。}
+  \label{tab:pagenum}
+  \begin{tabular}{lccc}
+    \toprule
+    策略 & 平均等待（分钟） & 队长 P95 & 超时次数 \\
+    \midrule
+    先到先服务 & 3 & 11.2 & 4 \\
+    按体积分柜 & 2 & 8.4 & 1 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+按体积分柜后，平均等待时间下降，队长 P95 同步下降，超时次数减少。这一对比来自同一组日志的离线回放，两种策略共享相同的到达序列，因此差异只反映调度规则本身的作用。
+
+\newpage
+\section{结论}
+\label{sec:conclusion}
+
+本文把一次取件拆分为寻件、扫描和离柜三个阶段，用阶段时长之和估计服务时间，并据此估计队长。在共享到达序列的离线回放中，按体积分柜缩短了高峰时段的等待时间。晚间时段的收益与包裹错标带来的偏差，仍是应用时需要进一步验证的问题。
+
+\end{document}

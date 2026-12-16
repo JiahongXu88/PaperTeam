@@ -28,6 +28,7 @@ import type { PaperStore } from "./PaperStore.js";
 import type {
   CitationContextEntry,
   ReviewContextBuilder,
+  ReviewContextLedger,
   SectionReviewContext,
 } from "./ReviewContextBuilder.js";
 import type { SectionReviewOutcome, SectionReviewService } from "./SectionReviewService.js";
@@ -101,6 +102,8 @@ export interface SectionReviewRunResult {
   lastSectionError: string;
   parseFailures: number;
   dropped: number;
+  /** 每个完成调用单元的 context ledger（key = sectionId 或 batch- 前缀键；可审计，进 run checkpoint） */
+  contextLedgers: Record<string, ReviewContextLedger>;
   telemetry: SectionReviewTelemetry;
 }
 
@@ -203,6 +206,7 @@ export class SectionReviewScheduler {
     const findingsByJob = new Map<string, ReviewFinding[]>();
     const parseFailedByJob = new Map<string, boolean>();
     const droppedByJob = new Map<string, number>();
+    const ledgersByJob = new Map<string, ReviewContextLedger>();
     const reviewed: string[] = [];
     const failedSections: string[] = [];
     let lastSectionError = "";
@@ -227,8 +231,9 @@ export class SectionReviewScheduler {
             instruction,
             citations: job.citationsBySection.get(job.sectionIds[0]!) ?? [],
           });
-      // 指纹 = 本次调用覆盖章节的 chunk 内容 + 各节引用上下文 + 实际使用的审阅指令
-      // （任一变化 → 旧记录不可复用；批 job 与单节 job 的 key 空间由 batch- 前缀隔离）
+      // 指纹 = 本次调用覆盖章节的 chunk 内容 + 各节引用上下文（id / 原文 / 状态）+ 实际使用的审阅指令
+      // （任一变化 → 旧记录不可复用；批 job 与单节 job 的 key 空间由 batch- 前缀隔离。
+      // 引用状态解释字段（字段差异 / 检索覆盖）由同一 metadata 记录派生，随 status 一起变化，不单独入指纹）
       const fingerprint = fingerprintJson([
         context.chunks.map((chunk) => chunk.chunkId + ":" + chunk.text),
         [...job.sectionIds].flatMap((sectionId) =>
@@ -269,6 +274,8 @@ export class SectionReviewScheduler {
                 parseFailed: fresh.parseFailed,
                 dropped: fresh.dropped,
               },
+              // context ledger（additive）：本次调用的实际字数 / 预算 / 截断省略，随 journal 可审计
+              ...(context.ledger !== undefined ? { contextLedger: context.ledger } : {}),
               completedAt: new Date().toISOString(),
             });
           } catch (error) {
@@ -291,6 +298,10 @@ export class SectionReviewScheduler {
       findingsByJob.set(jobKey, outcome.findings);
       parseFailedByJob.set(jobKey, outcome.parseFailed);
       droppedByJob.set(jobKey, outcome.dropped);
+      // ledger 取本次重建的 context（输入指纹一致 ⇒ ledger 确定一致；journal 复用时同样可用）
+      if (context.ledger !== undefined) {
+        ledgersByJob.set(jobKey, context.ledger);
+      }
       completedCount += 1;
       await ctx.emitProgress({
         section: jobKey,
@@ -319,6 +330,7 @@ export class SectionReviewScheduler {
     // 按 jobs 顺序（论文顺序）组装最终结果：并发完成顺序与输出顺序解耦
     let parseFailures = 0;
     let dropped = 0;
+    const contextLedgers: Record<string, ReviewContextLedger> = {};
     for (let index = 0; index < jobs.length; index += 1) {
       const job = jobs[index]!;
       const outcome = outcomes[index];
@@ -329,6 +341,10 @@ export class SectionReviewScheduler {
         reviewed.push(...job.sectionIds);
         parseFailures += parseFailedByJob.get(jobKey) === true ? 1 : 0;
         dropped += droppedByJob.get(jobKey) ?? 0;
+        const ledger = ledgersByJob.get(jobKey);
+        if (ledger !== undefined) {
+          contextLedgers[jobKey] = ledger;
+        }
       } else {
         failedSections.push(...job.sectionIds);
       }
@@ -363,6 +379,7 @@ export class SectionReviewScheduler {
       lastSectionError,
       parseFailures,
       dropped,
+      contextLedgers,
       telemetry,
     };
   }

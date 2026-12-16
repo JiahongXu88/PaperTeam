@@ -36,7 +36,7 @@ export interface PaperSectionView {
   pageStart: number;
   pageEnd: number;
   charCount: number;
-  source: "toc" | "heading-pattern" | "whole-document";
+  source: "toc" | "heading-pattern" | "whole-document" | "front-matter";
 }
 
 export interface PaperResponse {
@@ -116,6 +116,14 @@ export interface MetadataRecordView {
   mismatches?: Array<{ field: string; expected?: string; actual?: string; note?: string }>;
   /** 各学术库查询结果（核验详情用；note 是后端诊断信息，不在 UI 展示） */
   attempts?: Array<{ provider: string; outcome: string; note?: string }>;
+  /** 检索覆盖（v5 记录）：「无匹配 / 未核验」的结论建立在哪些来源的回答上；旧记录没有 */
+  lookupCoverage?: {
+    outcome: "complete_no_match" | "partial_no_match" | "query_degraded" | "no_answer";
+    notFoundProviders: number;
+    erroredProviders: number;
+    rejectedProviders?: number;
+    note: string;
+  };
   checkedAt?: string;
 }
 

@@ -3641,6 +3641,8 @@ async function handleProjectResourceRoutes(
           sectionId: context.sectionId,
           sectionTitle: context.sectionTitle,
           budget: context.budget,
+          // additive：本次组装的 ledger（各部分实际字数 / 预算 / 截断省略），便于审计
+          ...(context.ledger !== undefined ? { ledger: context.ledger } : {}),
           prompt: context.prompt,
         },
       });

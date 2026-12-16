@@ -1,22 +1,44 @@
 /**
  * 解析产物 → 领域结构组装：pages / sections / chunks / 质量评级。
  *
- * 纯 TypeScript 确定性代码（不依赖 Python，单测直接喂 RawPdfExtraction）：
- * - sections：PDF TOC outline（权威）> 页内标题正则 > 整档兜底；
- * - chunks：连续文本块聚合（~1800 字符、不跨 section），每 chunk 带页码 provenance；
+ * 纯 TypeScript 确定性代码（不调用模型，单测直接喂 RawPdfExtraction）：
+ * - 文本单元：带版面几何（pymupdf 行级坐标）时走 layoutAnalysis——页眉页脚移出正文、
+ *   行重组成段落，标题 / 图注 / 表格 / 公式 / 参考文献条目各自成单元，题名与中英文
+ *   摘要单独识别；没有几何（旧脚本、测试替身、旧产物）时是原来的文本块流，行为不变；
+ * - sections：PDF TOC outline（权威；章节起点定位到具体单元）> 页内标题正则 > 整档兜底；
+ *   正文之前的题名 / 摘要 / 关键词另立 front-matter 节；
+ * - chunks：连续单元聚合（~1800 字符、不跨 section）；有几何时每个 chunk 带 units 位置
+ *   台账（页码 + 字符区间）；
  * - quality：页均字符 + 可打印比例（与 builtin 分析器同一口径）。
  */
 
-import type { PaperChunk, PaperPage, PaperSection } from "./types.js";
+import type { PaperChunk, PaperChunkUnit, PaperPage, PaperSection } from "./types.js";
 import type { RawPdfExtraction } from "./PdfParser.js";
+import {
+  analyzeLayout,
+  readGeometry,
+  resolveSectionBoundaries,
+  tagFrontMatter,
+  type LayoutAnalysis,
+  type LayoutUnit,
+  type PaperGeometry,
+  type PaperLayoutLedger,
+  type PaperTextRole,
+} from "./layoutAnalysis.js";
+import type { LayoutTextPart } from "./layoutTypes.js";
+import { visibleCount } from "./layoutText.js";
 
 /** chunk 目标大小（字符）：单 section review 的输入单位 */
 const CHUNK_TARGET_CHARS = 1800;
 /** chunk 硬上限（保证单 chunk 不超模型上下文预算的量级） */
 const CHUNK_MAX_CHARS = 2600;
+/** 版面分析后保留的非空白字符低于原始提取的这个比例 → 视为丢字，退回块文本组装 */
+const LAYOUT_RETENTION_MIN = 0.92;
 
 export interface AssembledPaper {
   title: string | undefined;
+  /** 英文题名（中文论文的双语题名）；只有版面分析识别到时才有 */
+  englishTitle?: string;
   abstract: string;
   pages: PaperPage[];
   sections: PaperSection[];
@@ -24,14 +46,75 @@ export interface AssembledPaper {
   extractionQuality: "good" | "partial" | "poor";
   abstractSectionId: string | undefined;
   referencesSectionId: string | undefined;
+  /** 版面分析台账（页眉页脚移除记录 / 段落重组计数）；没有版面几何时缺省 */
+  layout?: PaperLayoutLedger;
+  /** 组装时的降级说明（空 = 没有降级） */
+  notes: string[];
+}
+
+/** 章节归属与分块的最小单位：一个段落 / 标题 / 图注 / 表格 / 公式 / 参考文献条目（无几何时 = 一个文本块） */
+interface TextUnit {
+  page: number;
+  /** 末行所在页（跨页段落大于 page） */
+  pageEnd: number;
+  /** 文档流序号（1 起，单调递增） */
+  order: number;
+  text: string;
+  /** 按页拆开的文本：依次是单元全文里属于各页的片段（跨页拼接处的分隔符不属于任何一页） */
+  parts: LayoutTextPart[];
+  role?: PaperTextRole;
+}
+
+interface UnitWithSection extends TextUnit {
+  sectionId: string;
+}
+
+/** 章节起点：order 是该章节第一个单元的文档流序号 */
+interface SectionStart {
+  section: PaperSection;
+  order: number;
 }
 
 export function assemblePaper(extraction: RawPdfExtraction): AssembledPaper {
   const pageCount = extraction.pageCount;
-  const pages = buildPages(extraction);
+  const notes: string[] = [];
+  const geometry = readGeometry(extraction);
+  const layout = geometry === undefined ? undefined : analyzeSafely(extraction, geometry, notes);
+  if (layout === undefined || geometry === undefined) {
+    return assembleFromBlocks(extraction, pageCount, notes);
+  }
+  return assembleFromLayout(extraction, pageCount, layout, geometry, notes);
+}
+
+/** 版面分析 + 守恒校验：分析后保留的文字量不应明显少于原始提取，否则退回块文本组装 */
+function analyzeSafely(
+  extraction: RawPdfExtraction,
+  geometry: PaperGeometry,
+  notes: string[],
+): LayoutAnalysis | undefined {
+  try {
+    const layout = analyzeLayout(extraction, geometry);
+    const kept =
+      layout.units.reduce((sum, unit) => sum + visibleCount(unit.text), 0) +
+      layout.ledger.removed.reduce((sum, entry) => sum + visibleCount(entry.text), 0);
+    const raw = extraction.blocks.reduce((sum, block) => sum + visibleCount(block.text), 0);
+    if (raw !== 0 && kept < LAYOUT_RETENTION_MIN * raw) {
+      notes.push(`版面分析后文字量异常（保留 ${kept} / 原始 ${raw} 个非空白字符），已退回块文本组装`);
+      return undefined;
+    }
+    return layout;
+  } catch (error) {
+    notes.push(`版面分析失败（${error instanceof Error ? error.message : String(error)}），已退回块文本组装`);
+    return undefined;
+  }
+}
+
+// ---- 没有版面几何：原来的文本块流（行为与引入版面分析之前一致） ----
+
+function assembleFromBlocks(extraction: RawPdfExtraction, pageCount: number, notes: string[]): AssembledPaper {
+  const pages = buildPages(extraction.blocks, pageCount);
   const sections = buildSections(extraction, pages);
-  const blocksWithSection = assignBlocksToSections(extraction.blocks, sections);
-  const chunks = buildChunks(blocksWithSection);
+  const chunks = buildChunks(assignBlocksToSections(legacyUnits(extraction), sections), false);
   for (const section of sections) {
     section.charCount = chunks
       .filter((chunk) => chunk.sectionId === section.sectionId)
@@ -47,24 +130,264 @@ export function assemblePaper(extraction: RawPdfExtraction): AssembledPaper {
     abstractSectionId: sections.find((section) => ABSTRACT_TITLES.test(section.title))?.sectionId,
     referencesSectionId: sections.find((section) => REFERENCES_TITLES.test(section.title))
       ?.sectionId,
+    notes,
   };
+}
+
+function legacyUnits(extraction: RawPdfExtraction): TextUnit[] {
+  return extraction.blocks.map((block, index) => ({
+    page: block.page,
+    pageEnd: block.page,
+    order: index + 1,
+    text: block.text,
+    parts: [{ page: block.page, text: block.text }],
+  }));
 }
 
 /**
  * M6.4 retrieval 复用出口：blocks + TOC → pages / sections / block 章节归属。
- * 与 assemblePaper 共用同一 section 推导链（TOC > 页内标题正则 > 整档兜底 +
+ * 与 assemblePaper 的块流路径共用同一 section 推导链（TOC > 页内标题正则 > 整档兜底 +
  * References 补齐 + 页眉跳过），只省略 chunk 组装——retrieval chunker
  * （sources/chunks 管线）有自己的 token 预算 / overlap / 稳定 ID 规则。
+ * 刻意保持「文本块流」口径：检索侧与文档解析侧的切块行为不随审稿侧的版面分析变化。
  */
 export function deriveDocumentStructure(extraction: RawPdfExtraction): {
   pages: PaperPage[];
   sections: PaperSection[];
   blocks: Array<{ page: number; text: string; sectionId: string }>;
 } {
-  const pages = buildPages(extraction);
+  const pages = buildPages(extraction.blocks, extraction.pageCount);
   const sections = buildSections(extraction, pages);
-  return { pages, sections, blocks: assignBlocksToSections(extraction.blocks, sections) };
+  const blocks = assignBlocksToSections(legacyUnits(extraction), sections).map((unit) => ({
+    page: unit.page,
+    text: unit.text,
+    sectionId: unit.sectionId,
+  }));
+  return { pages, sections, blocks };
 }
+
+// ---- 有版面几何：逻辑文本单元 + 锚点章节归属 + 前置部分 ----
+
+function assembleFromLayout(
+  extraction: RawPdfExtraction,
+  pageCount: number,
+  layout: LayoutAnalysis,
+  geometry: PaperGeometry,
+  notes: string[],
+): AssembledPaper {
+  const layoutUnits = layout.units;
+  const body = buildSections(extraction, buildPages(layoutUnits.flatMap((unit) => unit.parts), pageCount));
+  const resolved = resolveSectionBoundaries(layoutUnits, body, extraction.toc, geometry);
+  const firstMainOrder = firstMainStart(layoutUnits, body, resolved);
+  const frontMatter = tagFrontMatter(layoutUnits, firstMainOrder);
+  // tagFrontMatter 会改写单元角色，所以在他之后再把单元转成归属 / 分块用的形状
+  const units: TextUnit[] = layoutUnits.map(toTextUnit);
+
+  // 前置部分各自成节（中英文摘要各有独立 ID）；TOC / 标题正则已经有同语言的摘要节时不重复
+  const front: Array<{ section: PaperSection; start: number; end: number }> = [];
+  for (const group of frontMatter.groups) {
+    const language = abstractLanguage(group.title);
+    if (body.some((section) => ABSTRACT_TITLES.test(section.title) && abstractLanguage(section.title) === language)) {
+      continue;
+    }
+    // 组尾收到最后一个前置单元：摘要之后、正文之前的其他内容（目录页等）不并入摘要节
+    let endIndex = group.endIndex;
+    while (endIndex > group.startIndex && isLeftoverRole(layoutUnits[endIndex]!.role)) {
+      endIndex -= 1;
+    }
+    const first = layoutUnits[group.startIndex]!;
+    const last = layoutUnits[endIndex]!;
+    front.push({
+      section: {
+        sectionId: "",
+        title: group.title,
+        level: 1,
+        pageStart: first.page,
+        pageEnd: Math.max(first.page, last.pageEnd),
+        charCount: 0,
+        source: "front-matter",
+      },
+      start: first.order,
+      end: last.order,
+    });
+  }
+
+  const mainStarts: SectionStart[] = [];
+  resolved.forEach((boundary, index) => {
+    if (boundary !== undefined) {
+      mainStarts.push({ section: body[index]!, order: boundary.order });
+    }
+  });
+  const firstMainSection = mainStarts
+    .filter((start) => !ABSTRACT_TITLES.test(start.section.title))
+    .sort((left, right) => left.order - right.order)[0]?.section;
+  // 前置各节之后、正文第一章标题之前若还有内容（章节标题没能定位到具体单元时会这样），
+  // 归正文第一章，不留在最后一个摘要节里
+  const coveredEnd = front.reduce((max, entry) => Math.max(max, entry.end), 0);
+  const leftover: SectionStart[] =
+    firstMainSection !== undefined && coveredEnd + 1 < firstMainOrder
+      ? [{ section: firstMainSection, order: coveredEnd + 1 }]
+      : [];
+  const sections: PaperSection[] = [...front.map((entry) => entry.section), ...body];
+  sections.forEach((section, index) => {
+    section.sectionId = `SEC${String(index + 1).padStart(2, "0")}`;
+  });
+  const starts: SectionStart[] = [
+    ...front.map((entry) => ({ section: entry.section, order: entry.start })),
+    ...leftover,
+    ...mainStarts.map((start) => ({ section: start.section, order: start.order })),
+  ];
+
+  const assigned = assignUnitsByStarts(units, sections, starts);
+  const chunks = buildChunks(assigned, true);
+  for (const section of sections) {
+    section.charCount = chunks
+      .filter((chunk) => chunk.sectionId === section.sectionId)
+      .reduce((sum, chunk) => sum + chunk.charCount, 0);
+    const owned = assigned.filter((unit) => unit.sectionId === section.sectionId);
+    if (owned.length > 0) {
+      section.pageEnd = Math.max(section.pageStart, ...owned.map((unit) => unit.pageEnd));
+    }
+  }
+
+  const abstractSectionId = sections.find((section) => ABSTRACT_TITLES.test(section.title))?.sectionId;
+  const abstractFromSection =
+    frontMatter.abstract === undefined && abstractSectionId !== undefined
+      ? assigned
+          .filter((unit) => unit.sectionId === abstractSectionId && !NON_ABSTRACT_ROLES.has(unit.role))
+          .map((unit) => unit.text)
+          .join("\n\n")
+      : "";
+  return {
+    title: pickTitle(layoutUnits, frontMatter.title, firstMainOrder, layout.ledger.bodyFontSize) ??
+      (extraction.title.trim() === "" ? undefined : extraction.title.trim()),
+    ...(frontMatter.englishTitle !== undefined ? { englishTitle: frontMatter.englishTitle } : {}),
+    abstract: frontMatter.abstract ?? (abstractFromSection !== "" ? abstractFromSection : extraction.abstract),
+    pages: buildPages(units.flatMap((unit) => unit.parts), pageCount),
+    sections,
+    chunks,
+    extractionQuality: rateQuality(extraction, pageCount),
+    abstractSectionId,
+    referencesSectionId: sections.find((section) => REFERENCES_TITLES.test(section.title))?.sectionId,
+    layout: layout.ledger,
+    notes,
+  };
+}
+
+function toTextUnit(unit: LayoutUnit): TextUnit {
+  return {
+    page: unit.page,
+    pageEnd: unit.pageEnd,
+    order: unit.order,
+    text: unit.text,
+    parts: unit.parts,
+    role: unit.role,
+  };
+}
+
+/** 摘要节标题的语言（「摘要」/「Abstract」） */
+function abstractLanguage(title: string): "zh" | "en" {
+  return /^\s*摘/u.test(title) ? "zh" : "en";
+}
+
+/** 这两种角色是普通正文 / 标题：出现在前置部分里说明摘要已经结束 */
+function isLeftoverRole(role: PaperTextRole | undefined): boolean {
+  return role === "body" || role === "heading";
+}
+
+/** 摘要正文之外的角色（题名、作者、摘要标签、关键词、图表公式 …） */
+const NON_ABSTRACT_ROLES = new Set<PaperTextRole | undefined>([
+  "title",
+  "english-title",
+  "author",
+  "abstract-label",
+  "heading",
+]);
+
+/**
+ * 正文第一章起点的文档流序号（前置部分 = 序号小于它的全部单元）。
+ * 只认定位到具体单元的边界：页级边界落在首页时会把题名摘要也算进正文。
+ * 一个都定位不到时，取首个章节起始页之后的第一个单元。
+ */
+function firstMainStart(
+  units: LayoutUnit[],
+  sections: ReadonlyArray<{ title: string; pageStart: number }>,
+  resolved: ReadonlyArray<{ order: number; precise: boolean } | undefined>,
+): number {
+  const precise = resolved.flatMap((boundary, index) =>
+    boundary !== undefined && boundary.precise && !ABSTRACT_TITLES.test(sections[index]!.title)
+      ? [boundary.order]
+      : [],
+  );
+  if (precise.length > 0) {
+    return Math.min(...precise);
+  }
+  const firstPage = sections.length > 0 ? Math.min(...sections.map((section) => section.pageStart)) : 1;
+  return units.find((unit) => unit.page > firstPage)?.order ?? Number.MAX_SAFE_INTEGER;
+}
+
+/** 题名：前置部分里字号最大的那个单元（多行题名已拼成一句）；不像题名就退回解析器给的 */
+function pickTitle(
+  units: LayoutUnit[],
+  tagged: string | undefined,
+  firstMainOrder: number,
+  bodySize: number,
+): string | undefined {
+  if (tagged !== undefined && plausibleTitle(tagged)) {
+    return tagged;
+  }
+  let best: LayoutUnit | undefined;
+  for (const unit of units) {
+    if (unit.order >= firstMainOrder) {
+      break;
+    }
+    if (unit.page !== 1 || unit.role === "author" || unit.rows > 4 || visibleCount(unit.text) < 4) {
+      continue;
+    }
+    if (unit.size >= 1.15 * bodySize && (best === undefined || unit.size > best.size)) {
+      best = unit;
+    }
+  }
+  return best !== undefined && plausibleTitle(best.text) ? best.text : undefined;
+}
+
+/** 与解析器 largest_font_line 同一条启发式：纯数字 / 含 @ / arXiv 标识 / 文件名都不是题名 */
+function plausibleTitle(text: string): boolean {
+  const trimmed = text.trim();
+  if (trimmed.length < 3 || trimmed.length > 300 || /^[\d\s]+$/.test(trimmed) || trimmed.includes("@")) {
+    return false;
+  }
+  const lowered = trimmed.toLowerCase();
+  return !lowered.startsWith("arxiv:") && !/\.(docx?|tex)$/i.test(lowered);
+}
+
+/**
+ * 单元 → 章节：归「最后一个起点不晚于该单元的章节」。页中节标题之前的正文因此留在
+ * 上一章，不再因为「这一页有新章节开始」被整页切走。第一个起点之前的单元归第一节。
+ */
+function assignUnitsByStarts(
+  units: TextUnit[],
+  sections: PaperSection[],
+  starts: SectionStart[],
+): UnitWithSection[] {
+  if (sections.length === 0) {
+    return [];
+  }
+  const ordered = starts
+    .map((start, index) => ({ ...start, index }))
+    .sort((left, right) => left.order - right.order || left.index - right.index);
+  // 起点必须随文档前进：同一个单元上只会开始一章（其余章节无文本）
+  const monotonic = ordered.filter((start, index) => index === 0 || start.order > ordered[index - 1]!.order);
+  let cursor = -1;
+  return units.map((unit) => {
+    while (cursor + 1 < monotonic.length && monotonic[cursor + 1]!.order <= unit.order) {
+      cursor += 1;
+    }
+    return { ...unit, sectionId: (cursor === -1 ? sections[0]! : monotonic[cursor]!.section).sectionId };
+  });
+}
+
+// ---- 章节推导（TOC > 页内标题正则 > 整档兜底） ----
 
 const ABSTRACT_TITLES = /^(abstract|摘要)\s*$/i;
 /** 中文期刊双语节标题（CJIG 实测版式）：「参考文献（References）」/「参考文献(References)」 */
@@ -76,15 +399,15 @@ const REFERENCES_TITLES = new RegExp(
 
 // ---- pages ----
 
-function buildPages(extraction: RawPdfExtraction): PaperPage[] {
+function buildPages(parts: ReadonlyArray<{ page: number; text: string }>, pageCount: number): PaperPage[] {
   const byPage = new Map<number, string[]>();
-  for (const block of extraction.blocks) {
-    const list = byPage.get(block.page) ?? [];
-    list.push(block.text);
-    byPage.set(block.page, list);
+  for (const part of parts) {
+    const list = byPage.get(part.page) ?? [];
+    list.push(part.text);
+    byPage.set(part.page, list);
   }
   const pages: PaperPage[] = [];
-  for (let pageNumber = 1; pageNumber <= extraction.pageCount; pageNumber += 1) {
+  for (let pageNumber = 1; pageNumber <= pageCount; pageNumber += 1) {
     const text = (byPage.get(pageNumber) ?? []).join("\n\n");
     pages.push({
       pageId: `P${String(pageNumber).padStart(3, "0")}`,
@@ -256,13 +579,7 @@ function dedupeSections(sections: PaperSection[]): PaperSection[] {
   return out;
 }
 
-// ---- chunks ----
-
-interface BlockWithSection {
-  page: number;
-  text: string;
-  sectionId: string;
-}
+// ---- 块流路径的章节归属（无版面几何时使用） ----
 
 /**
  * block → section。
@@ -273,10 +590,7 @@ interface BlockWithSection {
  * 章节按顺序排队，遇到与队首章节标题匹配的标题行就切换归属；找不到标题行时
  * 退回页级归属（该页最后开始的章节）。
  */
-function assignBlocksToSections(
-  blocks: Array<{ page: number; text: string }>,
-  sections: PaperSection[],
-): BlockWithSection[] {
+function assignBlocksToSections(units: TextUnit[], sections: PaperSection[]): UnitWithSection[] {
   if (sections.length === 0) {
     return [];
   }
@@ -285,21 +599,21 @@ function assignBlocksToSections(
     startingOnPage.set(section.pageStart, [...(startingOnPage.get(section.pageStart) ?? []), section]);
   }
 
-  const result: BlockWithSection[] = [];
+  const result: UnitWithSection[] = [];
   let current: PaperSection | undefined;
   let pending: PaperSection[] = [];
   let currentPage = -1;
 
-  for (const block of blocks) {
-    if (block.page !== currentPage) {
-      currentPage = block.page;
-      pending = [...(startingOnPage.get(block.page) ?? [])];
+  for (const unit of units) {
+    if (unit.page !== currentPage) {
+      currentPage = unit.page;
+      pending = [...(startingOnPage.get(unit.page) ?? [])];
       // 跨页延续：上一页的归属章节若仍覆盖本页则沿用，否则取覆盖本页且最早开始的章节
-      if (current === undefined || block.page > current.pageEnd) {
-        current = sections.find((section) => block.page >= section.pageStart && block.page <= section.pageEnd) ?? current;
+      if (current === undefined || unit.page > current.pageEnd) {
+        current = sections.find((section) => unit.page >= section.pageStart && unit.page <= section.pageEnd) ?? current;
       }
       // 本页只有一个（或没有）新章节且当前章节不覆盖本页：直接切换，不必等标题行
-      if (pending.length === 1 && (current === undefined || block.page > current.pageEnd || current.pageStart < block.page)) {
+      if (pending.length === 1 && (current === undefined || unit.page > current.pageEnd || current.pageStart < unit.page)) {
         const only = pending[0]!;
         if (current === undefined || only.pageStart > current.pageStart) {
           current = only;
@@ -309,7 +623,7 @@ function assignBlocksToSections(
     }
     // 标题行匹配：队列里排在前面的章节先生效（顺序即文档顺序）。
     // 页眉 / 页脚（"3 实验与结果 10"：章节名 + 页码）会命中本页将开始的章节名，必须跳过
-    const headingIndex = isRunningHeader(block.text) ? -1 : pending.findIndex((section) => isHeadingBlock(block.text, section.title));
+    const headingIndex = isRunningHeader(unit.text) ? -1 : pending.findIndex((section) => isHeadingBlock(unit.text, section.title));
     if (headingIndex !== -1) {
       current = pending[headingIndex]!;
       pending = pending.slice(headingIndex + 1);
@@ -317,7 +631,7 @@ function assignBlocksToSections(
     if (current === undefined) {
       current = sections[0]!;
     }
-    result.push({ page: block.page, text: block.text, sectionId: current.sectionId });
+    result.push({ ...unit, sectionId: current.sectionId });
   }
   return result;
 }
@@ -355,60 +669,128 @@ function normalizeHeading(text: string): string {
   return text
     .toLowerCase()
     .replace(/^\s*(?:第[一二三四五六七八九十\d]{1,3}[章节]|[\d.．]+|[ivx]+\.)\s*/i, "")
-    .replace(/[\s\u3000:：、,，.。()（）\-—–_]/g, "");
+    .replace(/[\s　:：、,，.。()（）\-—–_]/g, "");
 }
 
-/** 连续同 section block 聚合为 chunk（目标 ~1800、硬上限 2600 字符） */
-function buildChunks(blocks: BlockWithSection[]): PaperChunk[] {
+// ---- chunks ----
+
+interface ChunkBuild {
+  pageStart: number;
+  pageEnd: number;
+  sectionId: string;
+  parts: string[];
+  /** 当前 chunk 正文的字符数（含单元之间的空行分隔） */
+  length: number;
+  units: PaperChunkUnit[];
+}
+
+/**
+ * 连续同 section 单元聚合为 chunk（目标 ~1800、硬上限 2600 字符）。
+ * withLedger = true 时给每个 chunk 记 units：各单元（跨页单元按页拆开）在 chunk.text
+ * 里的页码与字符区间。块流路径不带（与引入版面分析之前的产物一致）。
+ */
+function buildChunks(units: UnitWithSection[], withLedger: boolean): PaperChunk[] {
   const chunks: PaperChunk[] = [];
-  let current: { pageStart: number; pageEnd: number; sectionId: string; parts: string[] } | null =
-    null;
+  let current: ChunkBuild | null = null;
 
-  const flush = () => {
-    if (current === null) {
-      return;
+  for (const unit of units) {
+    if (current !== null) {
+      const joinedLength = current.length + unit.text.length + 2;
+      const sameSection = current.sectionId === unit.sectionId;
+      if (!sameSection || joinedLength > CHUNK_MAX_CHARS || (sameSection && joinedLength > CHUNK_TARGET_CHARS && current.parts.length >= 2)) {
+        chunks.push(flushChunk(current, withLedger, chunks.length));
+        current = null;
+      }
     }
-    const text = current.parts.join("\n\n");
-    chunks.push({
-      chunkId: `C${String(chunks.length + 1).padStart(4, "0")}`,
-      sequence: chunks.length + 1,
-      pageStart: current.pageStart,
-      pageEnd: current.pageEnd,
-      sectionId: current.sectionId,
-      text,
-      charCount: text.length,
-    });
-    current = null;
-  };
-
-  for (const block of blocks) {
     if (current === null) {
       current = {
-        pageStart: block.page,
-        pageEnd: block.page,
-        sectionId: block.sectionId,
-        parts: [block.text],
+        pageStart: unit.page,
+        pageEnd: unit.pageEnd,
+        sectionId: unit.sectionId,
+        parts: [],
+        length: 0,
+        units: [],
       };
-      continue;
     }
-    const joinedLength =
-      current.parts.reduce((sum, part) => sum + part.length, 0) + block.text.length + 2;
-    const sameSection = current.sectionId === block.sectionId;
-    if (!sameSection || joinedLength > CHUNK_MAX_CHARS || (sameSection && joinedLength > CHUNK_TARGET_CHARS && current.parts.length >= 2)) {
-      flush();
-      current = {
-        pageStart: block.page,
-        pageEnd: block.page,
-        sectionId: block.sectionId,
-        parts: [block.text],
-      };
-      continue;
-    }
-    current.parts.push(block.text);
-    current.pageEnd = block.page;
+    appendUnit(current, unit, withLedger);
   }
-  flush();
+  if (current !== null) {
+    chunks.push(flushChunk(current, withLedger, chunks.length));
+  }
   return chunks;
+}
+
+function appendUnit(build: ChunkBuild, unit: UnitWithSection, withLedger: boolean): void {
+  if (build.parts.length > 0) {
+    build.length += 2;
+  }
+  const offset = build.length;
+  build.parts.push(unit.text);
+  build.length += unit.text.length;
+  build.pageEnd = unit.pageEnd;
+  if (withLedger) {
+    build.units.push(...unitOffsets(unit, offset, build.units[build.units.length - 1]?.end ?? 0));
+  }
+}
+
+/**
+ * 单元各页的文本在 chunk 里的位置，首尾相接（从前一条的结尾接起，所以单元之间的空行、
+ * 跨页拼接处的分隔符都归在后一段里）。各页文本按「从上一段之后查找」在单元全文里定位：
+ * 跨页拼接处可能插入了分隔符，不能靠累加长度。
+ */
+function unitOffsets(unit: TextUnit, offset: number, cursor: number): PaperChunkUnit[] {
+  const entries: PaperChunkUnit[] = [];
+  let searched = 0;
+  for (const part of unit.parts) {
+    if (part.text === "") {
+      continue;
+    }
+    const start = unit.text.indexOf(part.text, searched);
+    if (start === -1) {
+      // 分页文本与单元全文对不上（不应出现）：这个单元不给位置，退回页级 provenance
+      return [];
+    }
+    const end = offset + start + part.text.length;
+    entries.push({
+      page: part.page,
+      start: cursor,
+      end,
+      ...(unit.role !== undefined ? { role: unit.role } : {}),
+    });
+    cursor = end;
+    searched = start + part.text.length;
+  }
+  return entries;
+}
+
+function flushChunk(build: ChunkBuild, withLedger: boolean, index: number): PaperChunk {
+  const text = build.parts.join("\n\n");
+  // 位置台账必须首尾相接覆盖整个 chunk 文本；对不上就整体不给（退回页级 provenance）
+  const units = withLedger && ledgerIsContiguous(build.units, text.length) ? build.units : undefined;
+  return {
+    chunkId: `C${String(index + 1).padStart(4, "0")}`,
+    sequence: index + 1,
+    pageStart: build.pageStart,
+    pageEnd: build.pageEnd,
+    sectionId: build.sectionId,
+    text,
+    charCount: text.length,
+    ...(units !== undefined ? { units } : {}),
+  };
+}
+
+function ledgerIsContiguous(units: PaperChunkUnit[], length: number): boolean {
+  if (units.length === 0) {
+    return false;
+  }
+  let cursor = 0;
+  for (const unit of units) {
+    if (unit.start !== cursor || unit.end <= unit.start) {
+      return false;
+    }
+    cursor = unit.end;
+  }
+  return cursor === length;
 }
 
 // ---- quality ----

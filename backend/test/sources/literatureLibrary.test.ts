@@ -42,6 +42,8 @@ interface Fixture {
 function fakeResolver(records: Record<string, Partial<CanonicalPaperRecord>> = {}): ScholarlyResolver {
   const provider: ScholarlyProvider = {
     name: "crossref",
+    // 这个 fake 同时按 DOI 和 arXiv id 应答；真实 Crossref / OpenAlex 不按 arXiv id 查询（v5 起不发给它们）
+    supportsArxivId: true,
     async lookup(query) {
       const key =
         query.doi !== undefined ? `doi:${query.doi}` : query.arxivId !== undefined ? `arxiv:${query.arxivId}` : null;

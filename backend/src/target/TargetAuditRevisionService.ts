@@ -548,7 +548,8 @@ export function projectQuoteToManuscript(
 
 /**
  * 审计节 id → 期望重建文件序（仅作多命中 tie-break hint；复制
- * PaperReconstructor 的正文节过滤口径：排除 References/摘要/过短节）。
+ * PaperReconstructor 的正文节过滤口径：排除 References / 摘要 / 全部 front-matter 合成节 / 过短节）。
+ * 两处口径必须一致，否则双语论文的英文摘要节会在这里多占一个序号。
  */
 export function expectedFileForAuditSection(
   document: PaperDocument,
@@ -562,7 +563,7 @@ export function expectedFileForAuditSection(
   const skipped = [document.referencesSectionId, document.abstractSectionId];
   let ordinal = 0;
   for (const section of document.sections) {
-    if (skipped.includes(section.sectionId)) {
+    if (skipped.includes(section.sectionId) || section.source === "front-matter") {
       continue;
     }
     if ((chunksBySection.get(section.sectionId) ?? 0) < 80) {

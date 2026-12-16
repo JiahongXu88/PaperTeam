@@ -40,7 +40,7 @@ import {
   type VisualReviewReportView,
   type VisualVerificationStatus,
 } from "../../api/visuals.js";
-import type { CitationSemanticMode, ExistingReviewReportView, ReviewFindingView, StylePolicy, WorkflowKind, WorkflowRunView } from "../../types/api.js";
+import type { CitationSemanticMode, ExistingReviewReportView, ReviewCoverageView, ReviewFindingView, StylePolicy, WorkflowKind, WorkflowRunView } from "../../types/api.js";
 import type { PaperSectionView } from "../../types/paper.js";
 
 /**
@@ -89,6 +89,109 @@ function progressOf(run: WorkflowRunView): { index: number; total: number } | un
   // 并发审阅后进度口径是「已完成节数」（completed）；index 为旧串行版的字段名，兼容读取
   const index = data?.["completed"] ?? data?.["index"];
   return typeof index === "number" && typeof total === "number" && total > 0 ? { index, total } : undefined;
+}
+
+// ---- finding 定位 / 版面残留 / 同根因簇的标签（与后端 ReviewReportExporter 同一 schema、同一措辞）----
+
+const TEXT_COVERAGE_REASON_LABELS: Record<string, string> = {
+  "references-not-reviewed-by-design": "参考文献按设计不审阅",
+  "below-min-chars": "低于最小镇字符数",
+  "review-failed": "审阅失败",
+  "not-scheduled": "本轮未排期",
+  "no-text-content": "没有正文文本",
+};
+
+const NOT_EVALUATED_LABELS: Record<string, string> = {
+  "visual-content": "图表等视觉内容",
+};
+
+const ARTIFACT_REASON_LABELS: Record<string, string> = {
+  "removed-header": "页眉",
+  "removed-footer": "页脚",
+  "duplicated-section-title": "重复标题",
+};
+
+/** 卡片左上角的页码：优先按原文校正后的页码；旧报告（无 grounding）显示模型自报页码 */
+function pageBadgeOf(finding: ReviewFindingView): { text: string; title: string } {
+  const grounding = finding.grounding;
+  if (grounding !== undefined && grounding.quoteLocated && grounding.pages.length > 0) {
+    const first = grounding.pages[0]!;
+    const range = grounding.pages.length > 1 ? `–${grounding.pages[grounding.pages.length - 1]}` : "";
+    return { text: `p${first}`, title: `第 ${first}${range} 页（原文定位）` };
+  }
+  if (finding.page !== undefined) {
+    return { text: `p${finding.page}`, title: grounding === undefined ? `第 ${finding.page} 页` : `模型自报第 ${finding.page} 页（未按原文校正）` };
+  }
+  return { text: "—", title: "未定位到页码" };
+}
+
+/** grounding / 版面残留标签（文字语义自足；只是标签，不改变问题本身） */
+function findingLabels(finding: ReviewFindingView): string[] {
+  const labels: string[] = [];
+  const grounding = finding.grounding;
+  if (grounding !== undefined) {
+    if (grounding.quoteLocated && grounding.pages.length > 0) {
+      labels.push(grounding.pageSource === "unit" || grounding.pages.length === 1 ? "原文定位" : "chunk 级定位，未精确到页");
+      if (grounding.location === "fuzzy") {
+        labels.push("模糊定位（引文与原文略有出入）");
+      }
+    } else {
+      labels.push("仅章节级定位");
+    }
+    if (grounding.location === "not-located") {
+      labels.push("引文未在原文定位，属未核实意见");
+    }
+    if (grounding.location === "section-level") {
+      labels.push("无引文，未核实到原文句子");
+    }
+    if (grounding.pageCorrected && grounding.reportedPage !== undefined) {
+      labels.push(`模型自报第 ${grounding.reportedPage} 页，已按原文校正`);
+    }
+  }
+  if (finding.artifactSuspect === true) {
+    labels.push(`疑似版面残留（${ARTIFACT_REASON_LABELS[finding.artifactSuspectReason ?? ""] ?? "页眉 / 页脚"}残留，需对照 PDF 复核）`);
+  }
+  if (finding.duplicateOf !== undefined) {
+    labels.push(`重复于 ${finding.duplicateOf}`);
+  }
+  if ((finding.clusterSize ?? 0) > 1) {
+    labels.push(`同根因 ${finding.clusterSize} 条`);
+  }
+  return labels;
+}
+
+/** 正文覆盖清单（按字符）+ 未评估项 + 能力边界；章节计数不等于文本覆盖 */
+function TextCoverageSummary({ coverage }: { coverage: ReviewCoverageView | undefined }) {
+  if (coverage === undefined) {
+    return null;
+  }
+  const text = coverage.textCoverage;
+  const percent = text !== undefined && text.totalTextChars > 0 ? Math.round((text.reviewedChars / text.totalTextChars) * 100) : 0;
+  const notEvaluated = (coverage.notEvaluated ?? ["visual-content"]).map((item) => `${NOT_EVALUATED_LABELS[item] ?? item}未评估`);
+  const semantic = coverage.capabilityBoundary?.citationSemanticVerification;
+  const boundary: string[] = [];
+  if (semantic === "off") boundary.push("引用语义核验未开启");
+  if (semantic === "contradiction_only") boundary.push("引用语义核验仅检查明显冲突");
+  if (coverage.capabilityBoundary?.researchEvidenceConnected !== true) boundary.push("未接入研究证据");
+  if (coverage.capabilityBoundary?.visualContentEvaluated === true) boundary.push("视觉内容已评估");
+  return (
+    <p className="faint review-text-coverage" data-testid="review-text-coverage">
+      {text !== undefined ? (
+        <>
+          正文覆盖：已审阅 {text.reviewedChars} / {text.totalTextChars} 字（{percent}%）· 跳过 {text.skippedChars} 字 · 失败 {text.failedChars} 字
+          {text.unreviewed.length > 0
+            ? ` · 未审阅：${text.unreviewed.map((entry) => `${entry.sectionId} ${entry.title}（${TEXT_COVERAGE_REASON_LABELS[entry.reason] ?? entry.reason} ${entry.chars} 字）`).join("、")}`
+            : ""}
+          {" · "}
+        </>
+      ) : (
+        "正文覆盖：该报告未记录正文覆盖清单（旧版报告） · "
+      )}
+      未评估：{notEvaluated.join("、")}
+      {boundary.length > 0 ? ` · ${boundary.join(" · ")}` : ""}
+      {" · "}章节计数与解析质量不等于文本覆盖
+    </p>
+  );
 }
 
 export function ReviewPanel({ projectId, workflowKind, onOpenTab }: { projectId: string; workflowKind?: WorkflowKind; onOpenTab: (tab: "pdf" | "citations" | "workflow") => void }) {
@@ -573,6 +676,20 @@ function ReportBlock({
   const categoryCounts = CATEGORY_ORDER.filter((key) => (review.byCategory[key] ?? 0) > 0);
   const sortLabel = sort === "paper" ? "按论文顺序展示" : sort === "severity" ? "按严重度展示" : "按页码展示";
   const filtered = visible.length !== findings.length;
+  // 同根因簇：成员折叠在 root 下（默认收起、可展开、全部可见）；root 被筛掉时成员独立显示，不丢条目
+  const { listItems, membersByRoot } = useMemo(() => {
+    const visibleIds = new Set(visible.map((finding) => finding.findingId));
+    const members = new Map<string, ReviewFindingView[]>();
+    for (const finding of visible) {
+      if (finding.duplicateOf !== undefined && visibleIds.has(finding.duplicateOf)) {
+        members.set(finding.duplicateOf, [...(members.get(finding.duplicateOf) ?? []), finding]);
+      }
+    }
+    return {
+      listItems: visible.filter((finding) => finding.duplicateOf === undefined || !visibleIds.has(finding.duplicateOf)),
+      membersByRoot: members,
+    };
+  }, [visible]);
 
   return (
     <div className="review-report" data-testid="review-report">
@@ -640,6 +757,8 @@ function ReportBlock({
         </div>
       </div>
 
+      <TextCoverageSummary coverage={review.coverage} />
+
       {findings.length > 0 ? (
         <>
           <div className="review-toolbar">
@@ -688,8 +807,13 @@ function ReportBlock({
             <p className="panel-empty">当前筛选下没有发现。</p>
           ) : (
             <div className="finding-list">
-              {visible.map((finding) => (
-                <FindingCard key={finding.findingId} finding={finding} sectionTitle={finding.sectionId !== undefined ? sectionTitle.get(finding.sectionId) : undefined} />
+              {listItems.map((finding) => (
+                <FindingCard
+                  key={finding.findingId}
+                  finding={finding}
+                  sectionTitleOf={(sectionId) => (sectionId !== undefined ? sectionTitle.get(sectionId) : undefined)}
+                  members={membersByRoot.get(finding.findingId) ?? []}
+                />
               ))}
             </div>
           )}
@@ -734,18 +858,34 @@ function SeverityDistribution({ counts, total }: { counts: Array<{ key: Severity
   );
 }
 
-function FindingCard({ finding, sectionTitle }: { finding: ReviewFindingView; sectionTitle: string | undefined }) {
+function FindingCard({
+  finding,
+  sectionTitleOf,
+  members = [],
+}: {
+  finding: ReviewFindingView;
+  /** sectionId → 章节名（簇成员可能与 root 不同章节） */
+  sectionTitleOf: (sectionId: string | undefined) => string | undefined;
+  /** 同根因成员（折叠在本卡片下；全部可见，不删除） */
+  members?: ReviewFindingView[];
+}) {
   const severity = statusStyleOf(SEVERITY_STYLES, finding.severity);
+  const page = pageBadgeOf(finding);
+  const labels = findingLabels(finding);
+  const sectionTitle = sectionTitleOf(finding.sectionId);
   return (
-    <article className={`finding-card finding-${finding.severity}`} data-testid="finding-card">
-      <span className={`finding-page${finding.page === undefined ? " finding-page-empty" : ""}`} title={finding.page !== undefined ? `第 ${finding.page} 页` : "未定位到页码"}>
-        {finding.page !== undefined ? `p${finding.page}` : "—"}
+    <article className={`finding-card finding-${finding.severity}`} data-testid="finding-card" data-finding-id={finding.findingId}>
+      <span className={`finding-page${page.text === "—" ? " finding-page-empty" : ""}`} data-testid="finding-page" title={page.title}>
+        {page.text}
       </span>
       <div className="finding-body">
         <div className="finding-tags">
           <span className={`sev-badge sev-badge-${finding.severity}`}>{severity.label}</span>
           <span className="chip chip-tone-info">{FINDING_CATEGORY_LABELS[finding.category] ?? finding.category}</span>
           <span className="finding-section">{sectionTitle ?? (finding.sectionId !== undefined ? finding.sectionId : "未定位到章节")}</span>
+          {labels.map((label) => (
+            <span key={label} className="chip finding-grounding-label">{label}</span>
+          ))}
         </div>
         <p className="finding-message">{finding.message}</p>
         {finding.claimText !== undefined ? (
@@ -759,6 +899,16 @@ function FindingCard({ finding, sectionTitle }: { finding: ReviewFindingView; se
             <span className="finding-suggestion-label">建议</span>
             <span>{finding.suggestion}</span>
           </div>
+        ) : null}
+        {members.length > 0 ? (
+          <details className="details-block" data-testid="finding-cluster">
+            <summary>重复项 {members.length} 条（同根因，已折叠；点击展开，全部可见）</summary>
+            <div className="finding-list">
+              {members.map((member) => (
+                <FindingCard key={member.findingId} finding={member} sectionTitleOf={sectionTitleOf} />
+              ))}
+            </div>
+          </details>
         ) : null}
       </div>
     </article>

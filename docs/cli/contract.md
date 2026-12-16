@@ -120,6 +120,12 @@ M18.2 增补 `paperteam experiments …`（见 `docs/cli/experiment-directory.md
 - 报告覆盖：`reviewCoverage` 直接映射后端报告 `review.coverage` 与
   `citationSemanticMode`；未评估维度（如视觉 / 图表）如实列
   `notEvaluated`，不宣称全文视觉审阅。
+- additive（报告带新字段时才有）：`reviewCoverage.textCoverage`（按字符记账的正文覆盖清单：
+  `totalTextChars / reviewedChars / skippedChars / failedChars / unreviewed[]`）、
+  `reviewCoverage.capabilityBoundary`（本次 run 的能力边界：引用语义核验模式 /
+  是否接入研究证据 / 视觉内容是否评估）、`reviewCoverage.coverageBasis`
+  （`text-chars` = 有字符清单；`section-counts-only` = 旧报告只有章节计数——章节计数
+  不等于文本覆盖）。`notEvaluated` = CLI 恒列项 ∪ 报告自带项。
 
 ### 6.2 显式项目复用（--project）
 

@@ -266,26 +266,38 @@ function projectReviewStats(report: Record<string, unknown>): Record<string, unk
   };
 }
 
-/** 覆盖块投影：reviewCoverage.status + notEvaluated（视觉/图表恒不评估，如实列出） */
+/**
+ * 覆盖块投影：reviewCoverage.status + notEvaluated（视觉/图表恒不评估，如实列出）
+ * + 报告自带的正文覆盖清单 / notEvaluated / 能力边界（additive；与 Web / 导出同一 schema，CLI 不改数字）。
+ */
 function projectReviewCoverage(report: Record<string, unknown>): Record<string, unknown> {
   const review = report["review"];
   const coverage =
     review !== null && typeof review === "object"
       ? (review as Record<string, unknown>)["coverage"]
       : undefined;
-  const base: Record<string, unknown> = {
-    notEvaluated: ["visual_layout", "figures", "tables_rendering"],
-  };
+  /** CLI 本地恒列的未评估项（报告没带 notEvaluated 时也如实声明） */
+  const NOT_EVALUATED_ALWAYS = ["visual_layout", "figures", "tables_rendering"];
   if (coverage !== null && typeof coverage === "object") {
     const record = coverage as Record<string, unknown>;
+    const reportedNotEvaluated = Array.isArray(record["notEvaluated"])
+      ? (record["notEvaluated"] as unknown[]).filter((item): item is string => typeof item === "string")
+      : [];
     return {
-      ...base,
+      notEvaluated: [...NOT_EVALUATED_ALWAYS, ...reportedNotEvaluated.filter((item) => !NOT_EVALUATED_ALWAYS.includes(item))],
       ...(typeof record["complete"] === "boolean" ? { complete: record["complete"] } : {}),
       ...(typeof record["reviewed"] === "number" ? { reviewed: record["reviewed"] } : {}),
       ...(typeof record["reviewableSections"] === "number" ? { reviewableSections: record["reviewableSections"] } : {}),
       ...(typeof record["failed"] === "number" ? { failedSections: record["failed"] } : {}),
       ...(typeof record["skipped"] === "number" ? { skippedSections: record["skipped"] } : {}),
+      // additive：正文覆盖清单（按字符）与本次 run 的能力边界，原样透出
+      ...(record["textCoverage"] !== null && typeof record["textCoverage"] === "object" ? { textCoverage: record["textCoverage"] } : {}),
+      ...(record["capabilityBoundary"] !== null && typeof record["capabilityBoundary"] === "object"
+        ? { capabilityBoundary: record["capabilityBoundary"] }
+        : {}),
+      // 章节计数不等于文本覆盖：提示消费方不要把 reviewed / reviewableSections 当成覆盖率
+      coverageBasis: record["textCoverage"] !== undefined ? "text-chars" : "section-counts-only",
     };
   }
-  return { ...base, status: "unknown" };
+  return { notEvaluated: [...NOT_EVALUATED_ALWAYS], status: "unknown" };
 }

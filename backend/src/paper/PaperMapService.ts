@@ -21,7 +21,8 @@ import type { ProjectStore } from "../project/ProjectStore.js";
 import { BusinessError } from "../errors.js";
 import { fingerprintJson } from "../util/hash.js";
 import { assertValidConcurrency, mapWithConcurrency } from "../util/concurrency.js";
-import type { PaperMap } from "./types.js";
+import type { PaperChunk, PaperMap } from "./types.js";
+import type { PaperTextRole } from "./layoutTypes.js";
 import { summaryNeedsRefresh, type PaperSectionSummary } from "./sectionSummary.js";
 import type { PaperStore } from "./PaperStore.js";
 import type { PaperMapSummaryMode } from "./reviewRunModes.js";
@@ -159,8 +160,11 @@ export class PaperMapService {
         .slice(0, SUMMARY_INPUT_MAX_CHARS);
       const empty = input.trim() === "";
       const reusable = prior !== undefined && !summaryNeedsRefresh(prior, fingerprint);
+      // front-matter 合成节（版面分析拆出的题名 / 摘要 / 关键词）：全文就是摘要本身，已原样进入
+      // 论文概览——不调模型生成「摘要的摘要」。否则每篇论文都会多出摘要节数的模型调用。
+      const frontMatter = section.source === "front-matter";
       const needsGeneration =
-        !reusable && options.refreshSummaries !== false && !empty;
+        !frontMatter && !reusable && options.refreshSummaries !== false && !empty;
       return {
         sectionId: section.sectionId,
         title: section.title,
@@ -172,11 +176,13 @@ export class PaperMapService {
         fingerprint,
         summary: reusable
           ? prior!
-          : options.refreshSummaries === false
-            ? { sectionId: section.sectionId, status: "pending", sourceFingerprint: fingerprint }
-            : empty
-              ? { sectionId: section.sectionId, status: "failed", error: "章节无文本", sourceFingerprint: fingerprint }
-              : { sectionId: section.sectionId, status: "pending", sourceFingerprint: fingerprint },
+          : frontMatter
+            ? frontMatterSummary(section.sectionId, chunks, fingerprint)
+            : options.refreshSummaries === false
+              ? { sectionId: section.sectionId, status: "pending", sourceFingerprint: fingerprint }
+              : empty
+                ? { sectionId: section.sectionId, status: "failed", error: "章节无文本", sourceFingerprint: fingerprint }
+                : { sectionId: section.sectionId, status: "pending", sourceFingerprint: fingerprint },
         needsGeneration,
         input,
       };
@@ -468,6 +474,43 @@ export class PaperMapService {
 function stripCodeFence(text: string): string {
   const fenced = /^```[a-zA-Z]*\s*([\s\S]*?)\s*```$/.exec(text);
   return fenced !== null ? fenced[1] ?? text : text;
+}
+
+/** front-matter 节里值得在导航里点名的角色（「摘要」这种标签本身、残留的正文片段不点名） */
+const FRONT_MATTER_ROLE_LABELS: Partial<Record<PaperTextRole, string>> = {
+  title: "题名",
+  "english-title": "英文题名",
+  author: "作者",
+  abstract: "摘要",
+  keywords: "关键词",
+};
+
+/**
+ * front-matter 合成节的「摘要」：确定性描述，不调模型。按 chunk 位置台账里的角色说明这一节
+ * 装的是什么（题名 / 摘要 / 关键词…），原文本身在 PaperMap.abstract（论文概览）里。
+ * status 记为 ok 并带源指纹：指纹不变就复用，不会每次构建都重算，也不会显示成「摘要未生成」。
+ */
+function frontMatterSummary(
+  sectionId: string,
+  chunks: ReadonlyArray<Pick<PaperChunk, "units">>,
+  fingerprint: string,
+): PaperSectionSummary {
+  const labels: string[] = [];
+  for (const chunk of chunks) {
+    for (const unit of chunk.units ?? []) {
+      const label = unit.role === undefined ? undefined : FRONT_MATTER_ROLE_LABELS[unit.role];
+      if (label !== undefined && !labels.includes(label)) {
+        labels.push(label);
+      }
+    }
+  }
+  return {
+    sectionId,
+    status: "ok",
+    summary: `前置内容（${labels.length > 0 ? labels.join("、") : "题名与摘要"}）：不生成模型摘要，原文见论文概览`,
+    model: "deterministic",
+    sourceFingerprint: fingerprint,
+  };
 }
 
 /**

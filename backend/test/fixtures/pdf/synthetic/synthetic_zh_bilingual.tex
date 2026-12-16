@@ -1,0 +1,146 @@
+% PaperTeam 合成回归夹具（原创虚构内容；仅用于 PDF 解析 / 章节归属 / 引文解析回归）
+% 结构对齐：多行中文题名 + 中英文摘要 + 三段式页眉（节号 / 节名 / 页码）+
+% 页中节标题 + 跨页段落 + 公式上下标 + 跨行表题 + 跨页参考文献。
+\documentclass[12pt,a4paper,fontset=fandol]{ctexart}
+\usepackage[top=2.37cm,bottom=2.6cm,left=2.4cm,right=2.4cm,headsep=22pt,headheight=12pt]{geometry}
+\usepackage{fancyhdr}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage[hidelinks]{hyperref}
+
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\sectionmark}[1]{\markboth{\thesection}{#1}}
+\fancyhead[L]{\leftmark}
+\fancyhead[C]{\rightmark}
+\fancyhead[R]{\thepage}
+\renewcommand{\headrulewidth}{0pt}
+
+\setlength{\parskip}{0pt}
+\newcommand{\keywords}[1]{\par\vspace{0.6em}\noindent{\heiti 关键词}\quad #1\par}
+\newcommand{\enkeywords}[1]{\par\vspace{0.6em}\noindent\textbf{Keywords:} #1\par}
+
+\begin{document}
+
+\begin{center}
+{\heiti\fontsize{18pt}{28pt}\selectfont 面向校园快递柜取件高峰期的\\[2pt]
+排队时长估计与柜口调度方法\par}
+\end{center}
+\vspace{0.4em}
+
+\noindent{\heiti\small 摘要}\quad {\small 课间与午休时段，学生集中到达宿舍楼下的快递柜，取件队伍会在几分钟内迅速变长。已有的柜口分配策略按先到先服务处理请求，没有考虑取件时长随包裹大小变化的规律。本文把一次取件拆分为寻件、扫码和离柜三个阶段，用阶段时长之和估计单次服务时间，并据此估计队长。基于某校区十二周的自助柜日志，本文比较了先到先服务与按包裹体积分柜两种策略。结果显示，高峰时段的平均等待时间由 4.85 分钟降至 3.62 分钟，降幅为 25.4\%，95\% 置信区间为 [19.8\%, 30.9\%]。结果表明，按包裹体积分柜可以在不增加柜口的前提下缩短等待时间，晚间时段的收益仍需进一步验证。\par}
+
+\keywords{快递柜；排队估计；柜口调度；服务时间；校园物流}
+
+\begin{center}
+{\bfseries\fontsize{15pt}{23.4pt}\selectfont Queueing Delay Estimation and Locker-Port Scheduling\\[2pt]
+for Campus Parcel Lockers during Peak Hours\par}
+\end{center}
+\vspace{0.4em}
+
+\noindent\textbf{Abstract}\quad {\small During class breaks and the lunch hour, students arrive at dormitory parcel lockers in large numbers, and pickup queues grow within minutes. Existing locker-port allocation follows a first-come-first-served rule and ignores that pickup time varies with parcel size. This paper decomposes one pickup into searching, scanning and leaving stages, estimates the service time as the sum of stage durations, and derives the queue length from it. Using twelve weeks of self-service locker logs from one campus, we compare first-come-first-served allocation with size-based port assignment. The mean waiting time in peak hours decreases from 4.85 minutes to 3.62 minutes, a reduction of 25.4\% with a 95\% confidence interval of [19.8\%, 30.9\%]. The results indicate that size-based port assignment shortens waiting time without adding lockers, while the benefit in evening hours remains to be verified.\par}
+
+\enkeywords{parcel locker, queueing delay, port scheduling, service time, campus logistics}
+
+\section{引言}
+\label{sec:intro}
+
+校园快递柜在课间和午休时段承担了全天大部分的取件量。学生往往在下课后的十分钟内集中到达，柜前的排队长度会在短时间内迅速上升，随后又随着人流散去而回落。这种脉冲式的到达模式使按平均负载设计的柜口数量在高峰期显得不足，而在平峰期又大量闲置。
+
+一次取件所需的时间并非常数。取件人先在货架或柜格之间寻找自己的包裹，随后扫码或输入取件码打开柜门，最后取出包裹并关上柜门。三个阶段的时长都与包裹的大小有关：体积较大的包裹需要更长的时间搬离柜格，而小件信封类包裹的扫码时间几乎可以忽略。已有研究把单次服务时间视为常数[1]，在包裹尺寸差异较大时会低估长队中的等待。
+
+本文从取件日志中估计各阶段的时长分布，并把它们之和作为单次服务时间的估计。基于这一估计，本文比较两种柜口分配策略：先到先服务，以及按包裹体积把大件导向较宽的柜口。本文的贡献有三点：第一，给出分阶段的服务时间估计；第二，提出按体积分柜的调度规则；第三，在真实日志上量化高峰时段的等待时间变化。本文的排队估计与最近提出的自适应运动估计方法[8]在思想上相近，两者都在最终决策之前利用当前观测修正预测。
+
+\section{取件时长的分阶段估计}
+\label{sec:model}
+
+\subsection{阶段划分}
+\label{sec:stages}
+
+记第 $k$ 次取件的服务时间为 $T_k$，三个阶段的时长分别为 $t^{\mathrm{s}}_k$、$t^{\mathrm{c}}_k$ 和 $t^{\mathrm{l}}_k$。服务时间写成三段之和：
+\begin{equation}
+  T_k = t^{\mathrm{s}}_k + t^{\mathrm{c}}_k + t^{\mathrm{l}}_k .
+  \label{eq:service}
+\end{equation}
+其中寻件阶段与柜格数量 $N$ 有关，扫描阶段与包裹类型有关，离柜阶段与柜口宽度 $w$ 有关。
+
+\subsection{队长估计}
+\label{sec:queue}
+
+设到达率为 $\lambda$，服务率为 $\mu$，二者之比记为 $\rho = \lambda / \mu$。当 $\rho < 1$ 时，平均队长的估计为
+\begin{equation}
+  \hat{L} = \frac{\rho^{2}}{1 - \rho} + \rho ,
+  \label{eq:queue}
+\end{equation}
+对应的平均等待时间由式~\eqref{eq:queue} 乘以平均服务时间得到。当 $\rho$ 接近 1 时，估计值的方差迅速增大，此时应结合表~\ref{tab:ports} 中的柜口数量做修正。
+
+\begin{table}[htbp]
+  \centering
+  \caption{两种柜口分配策略在某校区十二周日志上的高峰时段表现。等待时间以分钟计，括号内为跨周的 95\% 置信区间。}
+  \label{tab:ports}
+  \begin{tabular}{lccc}
+    \toprule
+    策略 & 平均等待（分钟） & 队长 P95 & 超时次数 \\
+    \midrule
+    先到先服务 & 4.85 & 11.2 & 63 \\
+    按体积分柜 & 3.62 & 8.4 & 31 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+表~\ref{tab:ports} 给出两种策略的对比。按体积分柜后，平均等待时间下降 25.4\%，队长 P95 同步下降，超时次数减少一半。这一对比来自同一组日志的离线回放，两种策略共享相同的到达序列。
+
+\begin{figure}[htbp]
+  \centering
+  \rule{0.78\textwidth}{3.2cm}
+  \caption{高峰时段队长随时间的变化示意。上图为先到先服务，下图为按体积分柜；横轴为距下课的分钟数，纵轴为排队人数。}
+  \label{fig:queue}
+\end{figure}
+
+图~\ref{fig:queue} 展示了两种策略下队长随时间的变化。先到先服务的曲线在课后第五分钟达到峰值，随后缓慢回落；按体积分柜的曲线峰值更低，回落更快。两条曲线的面积之差与表~\ref{tab:ports} 中的等待时间降幅一致，说明等待时间的缩短主要来自峰值附近的长队被削平。需要说明的是，回放使用的是同一组到达序列，因此这一对比反映的是调度规则本身的作用，而不是到达模式的差异。晚间时段的样本量较小，曲线在该时段的波动较大，本文不对晚间时段的收益作结论。
+
+\section{实验设置与结果分析}
+\label{sec:experiments}
+
+\subsection{数据与评价协议}
+\label{sec:data}
+
+实验使用某校区十二周的自助柜日志，共包含 48,210 条取件记录。日志字段包括取件时间戳、柜格编号、包裹体积类别和柜门开启时长。本文按周划分数据：前十周用于估计阶段时长，后两周用于评价。评价指标为高峰时段的平均等待时间、队长 P95 和超时次数，其中超时指排队超过十分钟。
+
+\subsection{主要结果}
+\label{sec:main}
+
+表~\ref{tab:ports} 已给出主要结果。为了检验估计量的稳定性，本文在十周估计数据上做十折交叉验证，每一折的等待时间估计与实测值的相关系数均不低于 0.86。按包裹体积类别分组后，大件包裹的寻件阶段明显更长，小件包裹的扫描阶段更短，这与第~\ref{sec:stages} 节的阶段划分一致。文献[2]中的注意力机制与本文问题无关，这里只作为跨领域引用的格式示例；文献[3]提供了公开的行车视频数据集，本文没有使用其中的数据。
+
+\section{讨论与局限}
+\label{sec:discussion}
+
+本文的估计依赖日志中的包裹体积类别。该类别由快递员在入库时手动选择，存在错标。错标会把大件分到窄柜口，从而拉长离柜阶段，使服务时间被低估。由于本文无法获得包裹的实际尺寸，这一偏差的方向和大小都难以在现有数据上量化。此外，十二周的日志只覆盖一个学期，假期前后的取件模式可能与学期内明显不同。
+
+另一个局限是回放评价的假设。回放假设两种策略下学生的到达行为不变，但较短的队列可能吸引部分学生改变取件时间，从而使实际收益小于回放结果。本文没有开展随机对照实验，无法排除这一可能性。尽管如此，到达序列在两种策略下保持一致这一点，使本文能够在同一基准上比较调度规则，这使回放结果仍具有参考价值，也说明在解释降幅时需要同时给出置信区间，而不是只报告点估计。
+
+\section{结论}
+\label{sec:conclusion}
+
+本文把一次取件拆分为寻件、扫描和离柜三个阶段，用阶段时长之和估计服务时间，并据此估计队长。基于某校区十二周的自助柜日志，本文比较了先到先服务与按包裹体积分柜两种柜口分配策略。在共享到达序列的离线回放中，按体积分柜使高峰时段的平均等待时间由 4.85 分钟降至 3.62 分钟，降幅为 25.4\%，95\% 置信区间为 [19.8\%, 30.9\%]。结果表明，在不增加柜口的前提下，按体积分柜可以缩短高峰时段的等待时间。晚间时段的收益、包裹错标带来的偏差，以及到达行为的变化，仍是应用时需要进一步验证的问题。
+
+\begin{thebibliography}{99}
+\addcontentsline{toc}{section}{参考文献}
+
+\bibitem{ref:zh2018} 张明远，李思远，王海涛，赵晓岚. 基于到达率估计的校园快递柜排队模型. 运筹与管理学报, 30(2):289--297, 2018.
+
+\bibitem{ref:attention} Ashish Vaswani, Noam Shazeer, Niki Parmar, Jakob Uszkoreit, Llion Jones, Aidan N. Gomez, Lukasz Kaiser, and Illia Polosukhin. Attention is all you need. In Advances in Neural Information Processing Systems, pages 5998--6008, 2017.
+
+\bibitem{ref:city} Zhengping Che, Guangyu Li, Tracy Li, et al. D2-City: A Large-Scale Dashcam Video Dataset of Diverse Traffic Scenarios. arXiv:1904.01975, 2019.
+
+\bibitem{ref:gao2027} Lin Qiao and Bo Han. A progressive smoothing framework for online multi-object tracking under camera ego-motion. Journal of Fictional Computing, 177:100254, 2027. Online 29 October 2026.
+
+\bibitem{ref:mot} Juan Pérez and Ana López. Multi-Object Tracking with Anchor Consensus: A Fictional Baseline. In Proceedings of the Fictional Conference on Computer Vision, pages 1--8, 2023.
+
+\bibitem{ref:zh2020} 陈立，周倩. 快递柜取件行为的观测统计. 物流工程学报, 12(4):45--52, 2020.
+
+\bibitem{ref:ame} Qiang Wu and Jiatong Ma. A Multi-Object Tracking Method Based on Adaptive Motion Estimation for Warehouse Robots. Applied Fictional Sciences, 16(22):11164, 2026.
+
+\end{thebibliography}
+
+\end{document}

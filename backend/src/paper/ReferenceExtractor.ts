@@ -10,12 +10,21 @@
  * 纪律：
  * - 关联不上就标 unresolved / invalid——绝不猜；
  * - [4-7] 展开成 4 条 reference relation，不是字符串；
- * - 全部 provenance（page / sectionId / chunkId）回链。
+ * - 全部 provenance（page / sectionId / chunkId）回链；页码按 chunk.units 取条目
+ *   起始处真正所在的页（旧产物没有 units 时退回 chunk.pageStart）；
+ * - References 节内的行接缝如实修复：汉字之间的换行 / 两端对齐空格拼回，行尾断词
+ *   的软连字符标记拼合成词；已拍平的 ASCII 连字符形态（"Multi- Object"）不猜——
+ *   断词位置保留连字符的写法作为 titleAlternatives 留给检索期逐个尝试。
  */
 
 import { sha256Hex } from "../util/hash.js";
 import type { CitationCallout, ReferenceEntry } from "../citation/integrity.js";
-import { REFERENCE_NORMALIZATION_VERSION, normalizeReferenceText } from "../citation/referenceText.js";
+import {
+  HYPHENATION_MARKER,
+  REFERENCE_NORMALIZATION_VERSION,
+  normalizeReferenceText,
+  titleQueryVariants,
+} from "../citation/referenceText.js";
 import type { PaperChunk, PaperDocument } from "./types.js";
 
 /**
@@ -25,8 +34,11 @@ import type { PaperChunk, PaperDocument } from "./types.js";
  * 一个组，不再是三条失去组归属的独立 relation）。
  * v4（M15.16）：出版年解析剔除 DOI / arXiv id / URL 标识符 span——标识符内的
  * 年形数字（arXiv 2004.10934 → "2004"）不再是出版年（P0-B 年份口径严谨性）。
+ * v5：逐条页码（chunk.units）；汉字间换行 / 软连字符拼合（titleAlternatives 保留
+ * 连字符形态）；中文句点式条目字段解析（作者按全角逗号切分、题名不再取成刊名）；
+ * 刊期年份 vs 在线发表年份（onlineYear / onlineDate）。
  */
-export const REFERENCE_EXTRACTION_VERSION = `v4.n${REFERENCE_NORMALIZATION_VERSION}`;
+export const REFERENCE_EXTRACTION_VERSION = `v5.n${REFERENCE_NORMALIZATION_VERSION}`;
 
 /** range 展开上限（防 [1-999] 之类解析事故） */
 const RANGE_EXPAND_LIMIT = 60;
@@ -53,7 +65,7 @@ function isNonEntryUnit(text: string): boolean {
  * 续行（小写开头 / 出版地 / 页码 / DOI）不命中。
  */
 const AUTHOR_YEAR_ENTRY_START =
-  /^(?:(?:van|von|de|del|der|den|di|da|dos|do|du|la|le|el|al|bin|ibn|mac|mc)\s+)?\p{Lu}[\p{L}\p{M}'’\--]*(?:\s+\p{Lu}\.?){1,3}(?:\s*[，,.．]|\s+and\s+|\s+(?=(?:19|20)\d{2}))/u;
+  /^(?:(?:van|von|de|del|der|den|di|da|dos|do|du|la|le|el|al|bin|ibn|mac|mc)\s+)?\p{Lu}[\p{L}\p{M}'’\-\uE000-\uF8FF]*(?:\s+\p{Lu}\.?){1,3}(?:\s*[，,.．]|\s+and\s+|\s+(?=(?:19|20)\d{2}))/u;
 
 /**
  * author-year 条目终止符（CJIG 实测条目都以之收尾）：DOI/文献标识全/半角方括号、
@@ -100,13 +112,14 @@ export class ReferenceExtractor {
     const sectionId = chunks[0]?.sectionId ?? "";
     const units: Array<{ page: number; chunkId: string; text: string }> = [];
     for (const chunk of chunks) {
+      const locator = new UnitLocator(chunk);
       // 归一化必须在按 \n\n 切单元之前：pymupdf 会把跨列/跨页的一行拆成两个 block
       // （"Byte-\n\ntrack"），切完再修就只剩 "Byte- track"。断词只去换行、保留连字符，
       // 不猜原词是 ByteTrack 还是 multi-object——检索期由 query variants 处理
       for (const part of normalizeReferenceText(chunk.text).split(/\n{2,}/)) {
         const text = part.replace(/\n/g, " ").replace(/\s+/g, " ").trim();
         if (text !== "" && !isNonEntryUnit(text)) {
-          units.push({ page: chunk.pageStart, chunkId: chunk.chunkId, text });
+          units.push({ page: locator.pageOfUnit(text), chunkId: chunk.chunkId, text });
         }
       }
     }
@@ -213,6 +226,9 @@ export class ReferenceExtractor {
       (max, reference) => (reference.number !== undefined ? Math.max(max, reference.number) : max),
       0,
     );
+    const pushCallout = (callout: Omit<CitationCallout, "citationId">) => {
+      callouts.push({ ...callout, citationId: `CT${String(callouts.length + 1).padStart(3, "0")}` });
+    };
     for (const chunk of bodyChunks) {
       const text = chunk.text;
       // numeric：[1] / [2,3] / [4-7] / [2,3,5-7]（含 en-dash）
@@ -239,17 +255,16 @@ export class ReferenceExtractor {
           return { label: String(label), referenceId: reference.referenceId, status: "resolved" as const };
         });
         const sentence = sentenceAround(text, match.index ?? 0, (match[0] ?? "").length);
-        callouts.push({
-          citationId: `CT${String(callouts.length + 1).padStart(3, "0")}`,
+        pushCallout({
           style: "numeric",
           references: relations,
           rawText: match[0] ?? "",
-          page: chunk.pageStart,
+          page: pageOfOffset(chunk, match.index ?? 0),
           sectionId: chunk.sectionId,
           chunkId: chunk.chunkId,
           sentence: sentence.sentence,
           ...(sentence.before !== "" ? { contextBefore: sentence.before } : {}),
-          ...(sentence.after !== "" ? { contextAfter: sentence.after } : ""),
+          ...(sentence.after !== "" ? { contextAfter: sentence.after } : {}),
         });
       }
       // author-year：(Surname, 2017) / (Surname et al., 2017) / (Surname and Other, 2017)
@@ -259,12 +274,11 @@ export class ReferenceExtractor {
         const label = `${match[1] ?? ""}, ${match[2] ?? ""}`;
         const relations = resolveAuthorYear(label, references);
         const sentence = sentenceAround(text, match.index ?? 0, (match[0] ?? "").length);
-        callouts.push({
-          citationId: `CT${String(callouts.length + 1).padStart(3, "0")}`,
+        pushCallout({
           style: "author-year",
           references: relations,
           rawText: match[0] ?? "",
-          page: chunk.pageStart,
+          page: pageOfOffset(chunk, match.index ?? 0),
           sectionId: chunk.sectionId,
           chunkId: chunk.chunkId,
           sentence: sentence.sentence,
@@ -280,12 +294,11 @@ export class ReferenceExtractor {
         const label = `${match[1] ?? ""}, ${match[2] ?? ""}`;
         const relations = resolveAuthorYear(label, references);
         const sentence = sentenceAround(text, match.index ?? 0, (match[0] ?? "").length);
-        callouts.push({
-          citationId: `CT${String(callouts.length + 1).padStart(3, "0")}`,
+        pushCallout({
           style: "author-year",
           references: relations,
           rawText: match[0] ?? "",
-          page: chunk.pageStart,
+          page: pageOfOffset(chunk, match.index ?? 0),
           sectionId: chunk.sectionId,
           chunkId: chunk.chunkId,
           sentence: sentence.sentence,
@@ -301,6 +314,78 @@ export class ReferenceExtractor {
   }
 }
 
+// ---- 逐条页码（chunk.units）----
+
+/** 偏移量所在单元的页码；units 缺省或覆盖不到该偏移 → chunk.pageStart */
+function pageOfOffset(chunk: PaperChunk, offset: number): number {
+  const units = chunk.units;
+  if (units === undefined) {
+    return chunk.pageStart;
+  }
+  for (const unit of units) {
+    if (offset >= unit.start && offset < unit.end) {
+      return unit.page;
+    }
+  }
+  return chunk.pageStart;
+}
+
+/**
+ * 文本的字母数字骨架（NFKC、小写、去空白与标点），每个骨架字符记录它在原文中的偏移。
+ * 归一化（断词修复 / 空白折叠 / 连字符变体）不改变字母数字字符的先后次序，所以条目
+ * 单元的骨架前缀在 chunk 原文骨架里的位置就是它真正的起始处——据此把归一化后的单元
+ * 对回 chunk.units 的页码。
+ */
+function alnumSkeleton(text: string): { chars: string[]; offsets: number[] } {
+  const chars: string[] = [];
+  const offsets: number[] = [];
+  // 按码点遍历（偏移量记 UTF-16 单元下标，与 chunk.units 的 start/end 同一口径）
+  for (let index = 0; index < text.length; ) {
+    const codePoint = text.codePointAt(index) ?? 0;
+    const char = String.fromCodePoint(codePoint);
+    index += char.length;
+    if (!/[\p{L}\p{N}]/u.test(char)) {
+      continue;
+    }
+    for (const part of char.normalize("NFKC").toLowerCase()) {
+      chars.push(part);
+      offsets.push(index - char.length);
+    }
+  }
+  return { chars, offsets };
+}
+
+const UNIT_PREFIX_CHARS = 16;
+
+/** 把归一化后的条目单元对回 chunk 原文位置（顺序前进匹配，不回溯） */
+class UnitLocator {
+  private readonly skeleton: string;
+  private readonly offsets: number[];
+  private cursor = 0;
+
+  constructor(private readonly chunk: PaperChunk) {
+    const skeleton = alnumSkeleton(chunk.text);
+    this.skeleton = skeleton.chars.join("");
+    this.offsets = skeleton.offsets;
+  }
+
+  pageOfUnit(unitText: string): number {
+    const prefix = alnumSkeleton(unitText).chars.join("").slice(0, UNIT_PREFIX_CHARS);
+    if (prefix === "" || this.chunk.units === undefined) {
+      return this.chunk.pageStart;
+    }
+    let at = this.skeleton.indexOf(prefix, this.cursor);
+    if (at < 0 && prefix.length > 6) {
+      at = this.skeleton.indexOf(prefix.slice(0, 6), this.cursor);
+    }
+    if (at < 0) {
+      return this.chunk.pageStart;
+    }
+    this.cursor = at + 1;
+    return pageOfOffset(this.chunk, this.offsets[at] ?? 0);
+  }
+}
+
 // ---- 条目字段 best-effort 提取 ----
 
 function toReferenceEntry(
@@ -308,7 +393,7 @@ function toReferenceEntry(
   index: number,
   sectionId: string,
 ): ReferenceEntry {
-  const rawText = entry.number !== undefined ? `[${entry.number}] ${entry.text}` : entry.text;
+  const rawText = entry.number !== undefined ? `[${entry.number}] ${cleanEntryText(entry.text)}` : cleanEntryText(entry.text);
   const fields = parseReferenceFields(entry.text);
   return {
     referenceId: `R${String(index + 1).padStart(3, "0")}`,
@@ -322,11 +407,36 @@ function toReferenceEntry(
   };
 }
 
+/** 条目原文的存储形态：汉字间换行拼回、软连字符标记拼合成词（断词不确定性由 titleAlternatives 承担） */
+export function cleanEntryText(text: string): string {
+  return joinSoftHyphens(joinCjkLineBreaks(text)).replace(/\s+/g, " ").trim();
+}
+
+const CJK_CHAR = "\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}";
+/** 汉字之间的空格（换行 / 两端对齐留下的）：中文没有词间空格 */
+const CJK_SPACE = new RegExp(`([${CJK_CHAR}])[ \\u00A0]+(?=[${CJK_CHAR}])`, "gu");
+/** 软连字符标记 + 可选的合并空格 + 小写续词：断词位置拼合成词 */
+const SOFT_HYPHEN_BREAK = new RegExp(`(\\p{L})${HYPHENATION_MARKER}[ ]*(?=\\p{Ll})`, "gu");
+
+/** 汉字 ↔ 汉字之间的空格去掉；拉丁词之间、汉字与拉丁词之间的空格保留 */
+export function joinCjkLineBreaks(text: string): string {
+  return text.replace(CJK_SPACE, "$1");
+}
+
+/**
+ * 软连字符标记拼合成词（"Byte\u00ADtrack" → "Bytetrack"、"Con\u00AD ference" → "Conference"）。
+ * 已拍平的 ASCII 连字符形态（"Multi- Object"、"D- FINE"）不动——那可能是真实复合词。
+ */
+export function joinSoftHyphens(text: string): string {
+  return text.replace(SOFT_HYPHEN_BREAK, "$1").replace(/\u00AD/g, "");
+}
+
 /** title/year/doi/arxiv/authors/venue best-effort（解析失败的字段留空，不猜） */
 export function parseReferenceFields(text: string): Partial<ReferenceEntry> {
   const out: Partial<ReferenceEntry> = {};
+  const prose = joinCjkLineBreaks(text);
   // 印刷空格修复（CJIG 版式实测：DOI/URL 内被排成 "10. 1007 / 978-…"、"https:/ / arxiv. org/ …"）
-  const identifiers = despaceIdentifierSpans(text);
+  const identifiers = despaceIdentifierSpans(prose);
 
   const doiMatch = /(?:doi:|https?:\/\/doi\.org\/|DOI:\s*)?(10\.\d{4,9}\/[^\s"<>[\]]+)/i.exec(identifiers);
   if (doiMatch !== null) {
@@ -339,19 +449,36 @@ export function parseReferenceFields(text: string): Partial<ReferenceEntry> {
     out.arxivId = arxivMatch[1] ?? "";
   }
 
-  // 出版年：在剔除标识符 span 后的文本上取最后一个年形数字（M15.16：arXiv
-  // 2004.10934 / DOI 10.1109/...2016.98 内的年形数字不是出版年——先剥离再取）
-  const yearsText = identifiers
+  // 在线发表标注（"Online 29 October 2026" / "Published online: …" / "Epub …" / "网络出版日期: …"）：
+  // 其中的日期是在线发表日期，不是刊期年份——先摘出来，年份口径见下
+  const online = parseOnlineNote(identifiers);
+  const proseWithoutOnline = online !== undefined ? removeSpan(identifiers, online.start, online.end) : identifiers;
+
+  // 出版年：在剔除标识符 span 与在线发表标注后的文本上取最后一个年形数字（M15.16：arXiv
+  // 2004.10934 / DOI 10.1109/...2016.98 内的年形数字不是出版年——先剥离再取）。
+  // 条目末尾的年份是刊期 / 卷期年份；只有在线年份、没有刊期年份时才用它当出版年。
+  const yearsText = proseWithoutOnline
     .replace(/10\s*[.．]\s*\d{4,5}\s*[/／][^\s］\]]*/gi, " ")
     .replace(/arxiv(?:\.org)?[/:\s]*(?:abs|pdf)?\/?\s*\d{4}\.\d{4,5}(?:v\d+)?/gi, " ")
     .replace(/https?\s*[：:]\s*\/\s*\/\S*/gi, " ");
   const years = [...yearsText.matchAll(/\b((?:19|20)\d{2})\b/g)].map((m) => Number.parseInt(m[1] ?? "0", 10));
   if (years.length > 0) {
     out.year = years[years.length - 1]; // 条目末尾年份通常是出版年
+  } else if (online !== undefined) {
+    out.year = online.year;
+  }
+  if (online !== undefined) {
+    out.onlineYear = online.year;
+    if (online.date !== undefined) {
+      out.onlineDate = online.date;
+    }
   }
 
   const structured: { authors?: string[]; title: string; venue?: string; year?: number } | null =
-    parseQuotedTitleStyle(text) ?? parseCjigAuthorYearStyle(identifiers) ?? parseGbt7714Style(text);
+    parseQuotedTitleStyle(proseWithoutOnline) ??
+    parseCjigAuthorYearStyle(proseWithoutOnline) ??
+    parseGbt7714Style(proseWithoutOnline) ??
+    parseChinesePeriodStyle(proseWithoutOnline);
   if (structured !== null) {
     if (structured.authors !== undefined) {
       out.authors = structured.authors;
@@ -366,8 +493,8 @@ export function parseReferenceFields(text: string): Partial<ReferenceEntry> {
   } else {
     // 分段启发：作者段在最前；标题段 = 首个非作者形态的 ≥4 词段。
     // 先按"不切姓名首字母"的规则分段（IEEE 的 C.-Y. Wang），找不到标题再退回朴素句点分段（APA 的 Surname, I. Title）
-    const guarded = segmentsOf(text, /(?<=[a-z)\]”"])[.!?]\s+/);
-    const plain = segmentsOf(text, /(?<=[.!?])\s+|\.\s+/);
+    const guarded = segmentsOf(proseWithoutOnline, /(?<=[a-z)\]”"])[.!?]\s+/);
+    const plain = segmentsOf(proseWithoutOnline, /(?<=[.!?])\s+|\.\s+/);
     const picked = pickTitleSegment(guarded) ?? pickTitleSegment(plain);
     if (picked !== undefined) {
       out.authors = splitAuthors(picked.authorSegment);
@@ -378,7 +505,7 @@ export function parseReferenceFields(text: string): Partial<ReferenceEntry> {
   // 出版物段：去掉已识别的标题后再找（否则含 "Conference" 的标题会被当成 venue）。
   // 结构化解析（CJIG 等）已给出 venue 时跳过，避免段式启发覆盖更精确的结果
   if (out.venue === undefined) {
-    const withoutTitle = out.title !== undefined ? text.replace(out.title, " ") : text;
+    const withoutTitle = out.title !== undefined ? proseWithoutOnline.replace(out.title, " ") : proseWithoutOnline;
     const venueMatch = segmentsOf(withoutTitle, /(?<=[a-z)\]”"])[.,]\s+/)
       .slice(1)
       .find((segment) =>
@@ -387,14 +514,37 @@ export function parseReferenceFields(text: string): Partial<ReferenceEntry> {
         ),
       );
     if (venueMatch !== undefined) {
-      out.venue = venueMatch
+      out.venue = cleanEntryText(venueMatch)
         .replace(/^[“”",.\s]+/, "")
         .replace(/\s*\(\d{4}\)\s*$/, "")
         .trim()
         .slice(0, 200);
     }
   }
+  projectTitle(out);
+  if (out.venue !== undefined) {
+    out.venue = joinSoftHyphens(out.venue);
+  }
   return out;
+}
+
+/**
+ * 标题的存储形态：断词位置拼合成词（标题里不再有 U+00AD）；断词处保留连字符的写法
+ * 作为 titleAlternatives（检索期两种写法都试，不在这里猜原词）。
+ */
+function projectTitle(fields: Partial<ReferenceEntry>): void {
+  if (fields.title === undefined || !fields.title.includes(HYPHENATION_MARKER)) {
+    return;
+  }
+  // 跨 block 合并留下的「标记 + 空格」先收成标记，让 variants 机制能识别
+  const marked = fields.title.replace(new RegExp(`${HYPHENATION_MARKER}\\s+(?=\\p{Ll})`, "gu"), HYPHENATION_MARKER);
+  const variants = titleQueryVariants(marked);
+  const clean = variants[0] ?? joinSoftHyphens(marked);
+  const alternatives = variants.slice(1).filter((variant) => !variant.includes(HYPHENATION_MARKER) && variant !== clean);
+  fields.title = clean;
+  if (alternatives.length > 0) {
+    fields.titleAlternatives = alternatives;
+  }
 }
 
 function segmentsOf(text: string, splitter: RegExp): string[] {
@@ -458,6 +608,202 @@ function parseGbt7714Style(text: string): { authors?: string[]; title: string } 
   return { ...(authors !== undefined ? { authors } : {}), title };
 }
 
+/**
+ * 中文句点式（v5；无文献类型标识的中文著录）：
+ *   `刘玉杰，窦长红，赵其鲁，李宗民. 基于状态预测和运动结构的在线多目标跟踪. 计算机辅助设计与图形学学报, 30(2):289–297, 2018.`
+ * 作者段在最前（， , 、 ; ； 分隔），其后一段是题名，再后是出版项（刊名, 卷(期):页, 年）。
+ * 旧启发式按「首个 ≥4 词的段」取标题，会把刊名段当成标题、把作者留成一整串——
+ * 这正是真实 run 里一条中文文献被各库「无匹配」的原因。只在作者段或题名段含汉字时
+ * 启用：英文条目沿用既有启发式，行为不变。
+ */
+function parseChinesePeriodStyle(text: string): { authors?: string[]; title: string; venue?: string; year?: number } | null {
+  const segments = text
+    .split(/[.．]/)
+    .map((segment) => segment.trim())
+    .filter((segment) => segment !== "");
+  if (segments.length < 3) {
+    return null;
+  }
+  const [authorSegment, titleSegment, ...rest] = segments as [string, string, ...string[]];
+  const hasHan = (value: string | undefined): boolean => value !== undefined && /\p{Script=Han}/u.test(value);
+  if (!hasHan(authorSegment) && !hasHan(titleSegment)) {
+    return null;
+  }
+  const authors = splitChineseAuthorList(authorSegment);
+  if (authors === undefined || !looksLikeTitleSegment(titleSegment)) {
+    return null;
+  }
+  const publication = parsePublicationTail(rest.join(". "));
+  return {
+    authors,
+    title: titleSegment,
+    ...(publication.venue !== undefined ? { venue: publication.venue } : {}),
+    ...(publication.year !== undefined ? { year: publication.year } : {}),
+  };
+}
+
+/** 题名段不能是出版项：卷(期):页 / 年份 / 出版物引导词 */
+function looksLikeTitleSegment(segment: string): boolean {
+  if (!/\p{L}/u.test(segment) || /^\d{4}$/.test(segment)) {
+    return false;
+  }
+  if (/\d+\s*\(\d+\s*[-–]?\s*\d*\)\s*[:：]/.test(segment) || /\b(?:vol|no|pp|pages)\.?\s*\d+/i.test(segment)) {
+    return false;
+  }
+  return !/^(?:in|proceedings|journal|transactions)\b/i.test(segment);
+}
+
+/** 作者名单：全/半角逗号、顿号、分号分隔；每个名字像人名（汉字名或拉丁姓名），不含数字 */
+function splitChineseAuthorList(segment: string): string[] | undefined {
+  const names = segment
+    .split(/[,，;；、]/)
+    .map((name) => name.trim())
+    .filter((name) => name !== "");
+  if (names.length === 0 || names.length > 15) {
+    return undefined;
+  }
+  for (const name of names) {
+    if (name.length > 40 || /\d/.test(name) || !/\p{L}/u.test(name)) {
+      return undefined;
+    }
+    if (/\p{Script=Han}/u.test(name)) {
+      const length = [...name].length;
+      if (length < 2 || length > 12) {
+        return undefined;
+      }
+    } else if (!/^[A-Za-z][A-Za-z .'\-]*$/.test(name) || countWords(name) > 5) {
+      return undefined;
+    }
+  }
+  return names;
+}
+
+/**
+ * 出版项（`刊名, 卷(期):页, 年` 及其变体，顺序不敏感）：逗号分隔的片段里，年份 → year，
+ * 卷(期):页 / 卷号 / 页码跳过，第一个含文字的片段 → venue。
+ */
+function parsePublicationTail(tail: string): { venue?: string; year?: number } {
+  const out: { venue?: string; year?: number } = {};
+  for (const piece of tail
+    .split(/[,，]/)
+    .map((part) => part.trim())
+    .filter((part) => part !== "")) {
+    const yearMatch = /^((?:19|20)\d{2})[a-z]?$/.exec(piece);
+    if (yearMatch !== null) {
+      out.year ??= Number.parseInt(yearMatch[1] ?? "", 10);
+      continue;
+    }
+    if (/^\d+\s*\(\d+\)\s*[:：]\s*\S+$/.test(piece) || /^\d+$/.test(piece) || /^\d+\s*[-–—]\s*\d+$/.test(piece)) {
+      continue;
+    }
+    if (out.venue === undefined && /\p{L}/u.test(piece)) {
+      out.venue = piece.slice(0, 200);
+    }
+  }
+  if (out.year === undefined) {
+    const years = [...tail.matchAll(/\b((?:19|20)\d{2})\b/g)];
+    const last = years[years.length - 1];
+    if (last !== undefined) {
+      out.year = Number.parseInt(last[1] ?? "", 10);
+    }
+  }
+  return out;
+}
+
+// ---- 在线发表标注 ----
+
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+const MONTH_NAME = "(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)";
+/** 完整日期（不含裸年份）：日月年 / 月日年 / 年月日 / 年月 / ISO / 中文 */
+const FULL_DATE = `(?:\\d{4}-\\d{1,2}-\\d{1,2}|\\d{4}\\s*年\\s*\\d{1,2}\\s*月(?:\\s*\\d{1,2}\\s*日)?|\\d{1,2}\\s+${MONTH_NAME}[a-z]*\\.?,?\\s+\\d{4}|${MONTH_NAME}[a-z]*\\.?\\s+\\d{1,2},?\\s+\\d{4}|\\d{4}\\s+${MONTH_NAME}[a-z]*\\.?\\s+\\d{1,2}|\\d{4}\\s+${MONTH_NAME}[a-z]*\\.?|\\d{4}\\/\\d{1,2}\\/\\d{1,2})`;
+const ANY_DATE = `(?:${FULL_DATE}|(?:19|20)\\d{2})`;
+/** 明确的在线发表用语（后接裸年份也算） */
+const ONLINE_KEYWORD = "(?:published\\s+online|available\\s+online|online-first|epub|prepublished|网络出版(?:日期|时间)|网络首发(?:日期)?|在线发表(?:日期|时间)?|在线出版(?:日期|时间)?)";
+const ONLINE_NOTE_LATIN = new RegExp(`\\b(?:${ONLINE_KEYWORD}\\s*[:：]?\\s*(${ANY_DATE})|online\\s+(${FULL_DATE}))`, "gi");
+const ONLINE_NOTE_CJK = new RegExp(`(?:${ONLINE_KEYWORD}\\s*[:：]?\\s*(${ANY_DATE}))`, "g");
+
+interface OnlineNote {
+  year: number;
+  date?: string;
+  start: number;
+  end: number;
+}
+
+/**
+ * 条目里的在线发表标注（"…, 2027. Online 29 October 2026." / "Published online: 2025-01-15." /
+ * "Epub 2026 Oct 29." / "网络出版日期: 2020-06-15."）。裸 "Online" 必须后接完整日期才算——
+ * 标题里的 "Online tracking" / "online 2020 survey" 不会被误当成发表日期。
+ */
+function parseOnlineNote(text: string): OnlineNote | undefined {
+  for (const pattern of [ONLINE_NOTE_LATIN, ONLINE_NOTE_CJK]) {
+    pattern.lastIndex = 0;
+    const match = pattern.exec(text);
+    if (match === null) {
+      continue;
+    }
+    const expression = (match[1] ?? match[2] ?? "").trim();
+    const parsed = parseDateExpression(expression);
+    if (parsed === undefined) {
+      continue;
+    }
+    return { ...parsed, start: match.index, end: match.index + match[0].length };
+  }
+  return undefined;
+}
+
+/** 日期表达 → 年份（+ ISO 日期；可解析时） */
+function parseDateExpression(expression: string): { year: number; date?: string } | undefined {
+  const value = expression.trim().replace(/[.,;]+$/, "");
+  let match = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(value);
+  if (match !== null) {
+    return { year: Number(match[1]), date: isoDate(match[1]!, match[2]!, match[3]!) };
+  }
+  match = /^(\d{4})\/(\d{1,2})\/(\d{1,2})$/.exec(value);
+  if (match !== null) {
+    return { year: Number(match[1]), date: isoDate(match[1]!, match[2]!, match[3]!) };
+  }
+  match = /^(\d{4})\s*年\s*(\d{1,2})\s*月(?:\s*(\d{1,2})\s*日)?$/.exec(value);
+  if (match !== null) {
+    return { year: Number(match[1]), ...(match[3] !== undefined ? { date: isoDate(match[1]!, match[2]!, match[3]) } : {}) };
+  }
+  match = /^(\d{1,2})\s+([A-Za-z]+)\.?,?\s+(\d{4})$/.exec(value);
+  if (match !== null) {
+    const month = monthIndex(match[2]!);
+    return month === undefined ? undefined : { year: Number(match[3]), date: isoDate(match[3]!, String(month), match[1]!) };
+  }
+  match = /^([A-Za-z]+)\.?\s+(\d{1,2}),?\s+(\d{4})$/.exec(value);
+  if (match !== null) {
+    const month = monthIndex(match[1]!);
+    return month === undefined ? undefined : { year: Number(match[3]), date: isoDate(match[3]!, String(month), match[2]!) };
+  }
+  match = /^(\d{4})\s+([A-Za-z]+)\.?(?:\s+(\d{1,2}))?$/.exec(value);
+  if (match !== null) {
+    const month = monthIndex(match[2]!);
+    if (month === undefined) {
+      return undefined;
+    }
+    return { year: Number(match[1]), ...(match[3] !== undefined ? { date: isoDate(match[1]!, String(month), match[3]) } : {}) };
+  }
+  match = /^((?:19|20)\d{2})$/.exec(value);
+  if (match !== null) {
+    return { year: Number(match[1]) };
+  }
+  return undefined;
+}
+
+function monthIndex(name: string): number | undefined {
+  const index = MONTHS.indexOf(name.slice(0, 3).toLowerCase());
+  return index < 0 ? undefined : index + 1;
+}
+
+function isoDate(year: string, month: string, day: string): string {
+  return `${year.padStart(4, "0")}-${month.padStart(2, "0")}-${day.padStart(2, "0")}`;
+}
+
+function removeSpan(text: string, start: number, end: number): string {
+  return `${text.slice(0, start)} ${text.slice(end)}`;
+}
+
 function splitChineseAuthors(segment: string): string[] | undefined {
   const names = segment
     .split(/[,，;；]|\s+and\s+|\s+等/)
@@ -488,7 +834,7 @@ function parseCjigAuthorYearStyle(
   text: string,
 ): { authors?: string[]; title: string; venue?: string; year?: number } | null {
   const match =
-    /^([\p{L}\p{M}­-'’\-.,，;；、\s]{3,200}?)[.．]\s*((?:19|20)\d{2}\s?[a-z]?)[.．]\s+(.+)$/u.exec(text);
+    /^([\p{L}\p{M}\u00AD\uE000-\uF8FF'’\-.,，;；、\s]{3,200}?)[.．]\s*((?:19|20)\d{2}\s?[a-z]?)[.．]\s+(.+)$/u.exec(text);
   if (match === null) {
     return null;
   }

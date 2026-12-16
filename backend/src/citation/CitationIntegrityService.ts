@@ -17,13 +17,22 @@ import type { PaperStore, StageRecord } from "../paper/PaperStore.js";
 import { ReferenceExtractor, type ExtractionResult } from "../paper/ReferenceExtractor.js";
 import type {
   CitationCallout,
+  CitationLookupCoverage,
   CitationMetadataStatus,
   CitationVerificationRecord,
   ClaimCitationRecord,
   ReferenceEntry,
 } from "./integrity.js";
 import { deriveClaimSeverity } from "./integrity.js";
-import { METADATA_VERIFICATION_VERSION, ScholarlyResolver, type ScholarlyResolverOptions } from "./scholarly.js";
+import {
+  METADATA_VERIFICATION_VERSION,
+  ScholarlyResolver,
+  type ResolverLookupSummary,
+  type ResolverVerdict,
+  type ScholarlyResolverOptions,
+} from "./scholarly.js";
+import { TITLE_STRONG_THRESHOLD } from "./candidateScoring.js";
+import { buildLookupCoverage, providerDisplayName } from "./lookupCoverage.js";
 import { runRateLimitRecovery } from "./rateLimitRecovery.js";
 import { SoftwareReferenceResolver, type SoftwareResolverOptions } from "./softwareResolver.js";
 import { extractRepositoryRef, inferReferenceKind } from "./referenceKinds.js";
@@ -490,22 +499,32 @@ export class CitationIntegrityService {
     };
   }
 
-  /** scholarly 类：学术库多源核验（原有链路） */
+  /** scholarly 类：学术库多源核验（原有链路；v5 + lookupCoverage / 查询不充分降级） */
   private async verifyScholarlyReference(
     reference: ReferenceEntry,
     signal?: AbortSignal,
   ): Promise<CitationVerificationRecord> {
+    const kind = inferReferenceKind(reference);
     const verdict = await this.resolver.resolve(
       {
-        ...(reference.title !== undefined ? { title: reference.title } : {}),
+        ...(reference.title !== undefined && reference.title.trim() !== "" ? { title: reference.title } : {}),
+        ...(reference.titleAlternatives !== undefined && reference.titleAlternatives.length > 0
+          ? { titleAlternatives: reference.titleAlternatives }
+          : {}),
         ...(reference.authors !== undefined ? { authors: reference.authors } : {}),
         ...(reference.year !== undefined ? { year: reference.year } : {}),
+        ...(reference.onlineYear !== undefined ? { onlineYear: reference.onlineYear } : {}),
         ...(reference.doi !== undefined ? { doi: reference.doi } : {}),
         ...(reference.arxivId !== undefined ? { arxivId: reference.arxivId } : {}),
+        referenceKind: kind,
       },
       signal !== undefined ? { signal } : {},
     );
     const notFoundAttempts = verdict.attempts.filter((attempt) => attempt.outcome === "not_found").length;
+    const lookup = verdict.lookup;
+    // 查询本身不充分（标题过短 / 像出版项 / 无可查字段）：多源「无匹配」不构成证据，
+    // 结论降为 UNRESOLVED（不是 PROVIDER_ERROR——没有 provider 出错，重查也没有意义）
+    const degradedReason = lookup?.degradedReason;
     const status: CitationMetadataStatus =
       verdict.outcome === "match"
         ? "VERIFIED"
@@ -515,12 +534,23 @@ export class CitationIntegrityService {
             ? "AMBIGUOUS"
             : verdict.outcome === "not_found"
               ? "NOT_FOUND"
-              : "PROVIDER_ERROR";
-    // probable fabrication = 强证据：全部书目库一致 not_found（≥3 且无 error）+ 有可查字段
+              : degradedReason !== undefined
+                ? "UNRESOLVED"
+                : "PROVIDER_ERROR";
+    // 检索覆盖（只对没有定论的记录填充；VERIFIED / MISMATCH / AMBIGUOUS 的检索事实在 attempts 里）
+    const lookupCoverage =
+      status === "VERIFIED" || status === "METADATA_MISMATCH" || status === "AMBIGUOUS"
+        ? undefined
+        : lookupCoverageOf(lookup);
+    // probable fabrication = 强证据：全部书目库一致 not_found（≥3 且无 error）、检索
+    // 覆盖完整、没有「标题几乎相同但身份 / 类型不符」的候选、有可查字段。
+    // 查询不充分 / 部分来源未回答 / 存在近似候选时一律不成立。
     const probableFabrication =
       status === "NOT_FOUND" &&
+      lookupCoverage?.outcome === "complete_no_match" &&
       notFoundAttempts >= 3 &&
       verdict.attempts.every((attempt) => attempt.outcome === "not_found") &&
+      !(lookup?.rejectedDetail.some((candidate) => candidate.titleSimilarity >= TITLE_STRONG_THRESHOLD) ?? false) &&
       (reference.title !== undefined || reference.doi !== undefined);
     // M13.6：瞬时失败的机器可读分类 + 重试资格（限流 ≠ 不存在 ≠ 超时）。
     // 优先报告 rate_limited（决定恢复 pass 与 retryNotBefore）；否则取首个
@@ -543,6 +573,7 @@ export class CitationIntegrityService {
         : undefined;
     return {
       referenceId: reference.referenceId,
+      ...(kind !== "scholarly_paper" ? { kind } : {}),
       status,
       probableFabrication,
       ...(verdict.canonical !== undefined
@@ -569,12 +600,13 @@ export class CitationIntegrityService {
       fingerprint: reference.fingerprint,
       algorithmVersion: METADATA_VERIFICATION_VERSION,
       ...(verdict.outcome === "unresolved"
-        ? { error: verdict.attempts.find((a) => a.outcome === "error")?.note ?? "多源检索未获结论" }
+        ? { error: unresolvedError(verdict, degradedReason) }
         : {}),
       ...(providerError !== undefined ? { providerError } : {}),
       ...(retryNotBeforeMs !== undefined
         ? { retryNotBefore: new Date(retryNotBeforeMs).toISOString() }
         : {}),
+      ...(lookupCoverage !== undefined ? { lookupCoverage } : {}),
     };
   }
 
@@ -1124,6 +1156,34 @@ export class CitationIntegrityService {
         .map((record) => record.referenceId),
     };
   }
+}
+
+/** resolver 的检索覆盖事实 → 记录字段（旧版 / 注入的 resolver 没有该事实时缺省） */
+function lookupCoverageOf(lookup: ResolverLookupSummary | undefined): CitationLookupCoverage | undefined {
+  return lookup === undefined ? undefined : buildLookupCoverage(lookup);
+}
+
+/**
+ * UNRESOLVED / PROVIDER_ERROR 的原因说明：
+ *   - 查询不充分：说清是哪类不充分（标题过短 / 像出版项 / 无可查字段），不写成「查无此文」；
+ *   - 显式标识未被任何权威源确认：点出标识与没能回答的来源；
+ *   - 其它：沿用首个 provider 的错误（没有错误时说明未获结论）。
+ */
+function unresolvedError(verdict: ResolverVerdict, degradedReason: string | undefined): string {
+  if (degradedReason !== undefined) {
+    return `查询不充分：${degradedReason}（各来源的「无匹配」不构成「查无此文」的证据，不判 NOT_FOUND）`;
+  }
+  const lookup = verdict.lookup;
+  if (
+    lookup !== undefined &&
+    lookup.explicitIdentifier !== undefined &&
+    !lookup.identifierChecked &&
+    lookup.notFound.length >= 2
+  ) {
+    const failed = lookup.errored.map((provider) => providerDisplayName(provider)).join("、");
+    return `显式标识 ${lookup.explicitIdentifier} 未获任何权威源确认${failed !== "" ? `（${failed} 查询失败 / 超时）` : ""}；标题检索的无匹配不构成「查无此文」的证据`;
+  }
+  return verdict.attempts.find((a) => a.outcome === "error")?.note ?? "多源检索未获结论";
 }
 
 function deriveSeverityFor(

@@ -22,24 +22,37 @@ import {
 } from "../review/finding.js";
 import type { SectionReviewContext } from "./ReviewContextBuilder.js";
 
+/**
+ * 「局部无法验证」纪律（prompt 文本；不涉及模型 / 参数）：
+ * 判断所需材料不在提供的上下文里时，只能以问句形式提出并显式标注，
+ * 不得写成已确认缺陷、不得编造替换值 / 替换引用；这类意见仍然要提出（不是压制）。
+ */
+const LOCAL_UNVERIFIABLE_RULES = [
+  "判断所需的材料不在上面给出的上下文里时——例如其他章节的正文、未纳入的表格或图、论文整体的贡献与新颖性、被引文献的实际内容、需要全文才能确认的一致性——不得写成已确认的缺陷，必须以问句形式提出并明确标注「局部无法验证」（例如：「缺少与 X 的比较？【局部无法验证】」）；「未在上下文中看到」不等于「论文中不存在」。",
+  "这类意见仍然要提出（不要因为无法验证就不报），但不得编造替换值：不要替作者给出改写的数值、替换的比较对象、补全的公式条件或新的引用文献，建议只能写「请作者核对 / 补充」。",
+];
+
 /** 单次 section review 的任务指令（附加在 context 之后；要求 JSON 输出） */
 export const SECTION_REVIEW_INSTRUCTION = [
   "你是论文审稿 Agent。只审阅上面给出的当前章节文本，基于上下文中给出的材料输出审阅结论。",
   "输出必须是单个 JSON 对象（不要 Markdown 代码块、不要多余文字），格式：",
   '{"findings": [{"category": "fact|academic|style|citation|consistency", "severity": "critical|major|minor|info", "page": 页码数字(可选), "chunkId": "来源 chunk id(可选)", "claimText": "相关原文论断(可选)", "message": "问题描述（中文）", "suggestion": "改进建议(可选)"}]}',
   "只报告能在当前章节文本中定位的问题；无法核验的内容明确写「无法核验」；无问题输出 {\"findings\": []}。",
+  ...LOCAL_UNVERIFIABLE_RULES,
 ].join("\n");
 
 /**
  * 批式（多小节一次调用）任务指令（M15.13 A2，sectionReviewMode=batched-small）。
- * 与单节指令的唯一差异：材料包含多个【当前章节】块，finding 必须给出
- * sectionId（锚定硬约束——解析端校验，非法整条 dropped，不带病入报告）。
+ * 与单节指令的差异：材料包含多个【当前章节】块，finding 必须给出
+ * sectionId（锚定硬约束——解析端校验，非法整条 dropped，不带病入报告）；
+ * 其余纪律（含「局部无法验证」）与单节一致。
  */
 export const SECTION_BATCH_REVIEW_INSTRUCTION = [
   "你是论文审稿 Agent。只审阅上面给出的各【当前章节】块文本（一次审阅多个较短章节），基于上下文中给出的材料输出审阅结论。",
   "输出必须是单个 JSON 对象（不要 Markdown 代码块、不要多余文字），格式：",
   '{"findings": [{"sectionId": "问题所属章节 id（必填，如 SEC03）", "category": "fact|academic|style|citation|consistency", "severity": "critical|major|minor|info", "page": 页码数字(可选), "chunkId": "来源 chunk id(可选)", "claimText": "相关原文论断(可选)", "message": "问题描述（中文）", "suggestion": "改进建议(可选)"}]}',
   "每条 finding 的 sectionId 必须取自材料中出现的章节编号；只报告能在对应章节文本中定位的问题；无法核验的内容明确写「无法核验」；无问题输出 {\"findings\": []}。",
+  ...LOCAL_UNVERIFIABLE_RULES,
 ].join("\n");
 
 const VALID_CATEGORIES: ReadonlySet<string> = new Set(FINDING_CATEGORIES);

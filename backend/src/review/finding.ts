@@ -45,6 +45,36 @@ export type FindingVerificationStatus = (typeof FINDING_VERIFICATION_STATUSES)[n
 export const FINDING_VISUAL_CONFIDENCES = ["high", "medium", "low"] as const;
 export type FindingVisualConfidence = (typeof FINDING_VISUAL_CONFIDENCES)[number];
 
+/**
+ * 确定性 grounding（PDF 分章节 findings 进入聚合报告时由 paper/findingGrounding 填写；additive 可选）：
+ * 只加标签、不改原始 page / claimText。旧报告没有这些字段——读取端按「未定位 / 仅自报页码」呈现。
+ */
+export const FINDING_GROUNDING_LOCATIONS = ["exact", "fuzzy", "not-located", "section-level"] as const;
+export type FindingGroundingLocation = (typeof FINDING_GROUNDING_LOCATIONS)[number];
+/** 页码依据：unit（chunk.units 版面单元级）/ chunk-range（仅 chunk 页范围，旧产物）/ none（无页码） */
+export const FINDING_GROUNDING_PAGE_SOURCES = ["unit", "chunk-range", "none"] as const;
+export type FindingGroundingPageSource = (typeof FINDING_GROUNDING_PAGE_SOURCES)[number];
+
+export interface FindingGrounding {
+  /** claimText 是否在原文定位到（exact / fuzzy） */
+  quoteLocated: boolean;
+  /** 定位到的真实页码（未定位 = []；chunk-range 可能是范围） */
+  pages: number[];
+  /** 模型自报页码（原始 finding.page，未改写） */
+  reportedPage?: number;
+  location: FindingGroundingLocation;
+  pageSource: FindingGroundingPageSource;
+  /** 自报页码与定位页码不一致（且定位到了页码） */
+  pageCorrected: boolean;
+  chunkId?: string;
+  /** fuzzy 时命中的窗口长度（compact 字符数） */
+  matchedChars?: number;
+}
+
+/** 版面残留嫌疑原因（标签，绝不删除 finding） */
+export const FINDING_ARTIFACT_SUSPECT_REASONS = ["removed-header", "removed-footer", "duplicated-section-title"] as const;
+export type FindingArtifactSuspectReason = (typeof FINDING_ARTIFACT_SUSPECT_REASONS)[number];
+
 function isOneOf<T extends string>(values: readonly T[], value: unknown): value is T {
   return typeof value === "string" && (values as readonly string[]).includes(value);
 }
@@ -87,6 +117,24 @@ export interface ReviewFinding {
   evidenceIds?: string[];
   citationIds?: string[];
   referenceId?: string;
+  /**
+   * 确定性 grounding（additive 可选；见 FindingGrounding）。只加标签：原始 page / claimText 不改写。
+   */
+  grounding?: FindingGrounding;
+  /**
+   * 版面残留嫌疑：引文对应被移除的页眉 / 页脚片段，或被页眉重复到别处的章节标题。
+   * 只是标签（「疑似版面残留，需复核」），绝不据此删除 finding。
+   */
+  artifactSuspect?: boolean;
+  artifactSuspectReason?: FindingArtifactSuspectReason;
+  artifactSuspectDetail?: string;
+  /**
+   * 同根因簇（additive 可选）：root 与成员都带 clusterId（cluster-<root findingId>）；
+   * 成员另有 duplicateOf 指向簇内最早的一条，root 带 clusterSize。每条 finding 都保留。
+   */
+  clusterId?: string;
+  duplicateOf?: string;
+  clusterSize?: number;
   status: FindingStatus;
   /** 产生该 finding 的 review pass（如 "citation-integrity" / "section-review"） */
   source: string;
@@ -223,7 +271,82 @@ export function readFinding(value: unknown): ReviewFinding | undefined {
   ) {
     return undefined;
   }
-  return value as ReviewFinding;
+  return stripInvalidGroundingFields(record, value as ReviewFinding);
+}
+
+/** grounding 结构校验（存在但非法 → undefined） */
+function readFindingGrounding(value: unknown): FindingGrounding | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const location = value["location"];
+  const pageSource = value["pageSource"];
+  const pages = value["pages"];
+  const reportedPage = value["reportedPage"];
+  const matchedChars = value["matchedChars"];
+  if (
+    typeof value["quoteLocated"] !== "boolean" ||
+    typeof value["pageCorrected"] !== "boolean" ||
+    !isOneOf(FINDING_GROUNDING_LOCATIONS, location) ||
+    !isOneOf(FINDING_GROUNDING_PAGE_SOURCES, pageSource) ||
+    !Array.isArray(pages) ||
+    !pages.every((page) => typeof page === "number" && Number.isInteger(page) && page > 0) ||
+    (reportedPage !== undefined && (typeof reportedPage !== "number" || !Number.isInteger(reportedPage) || reportedPage <= 0)) ||
+    (matchedChars !== undefined && (typeof matchedChars !== "number" || !Number.isInteger(matchedChars) || matchedChars <= 0)) ||
+    (value["chunkId"] !== undefined && typeof value["chunkId"] !== "string")
+  ) {
+    return undefined;
+  }
+  return {
+    quoteLocated: value["quoteLocated"],
+    pages: pages as number[],
+    ...(reportedPage !== undefined ? { reportedPage } : {}),
+    location,
+    pageSource,
+    pageCorrected: value["pageCorrected"],
+    ...(value["chunkId"] !== undefined ? { chunkId: value["chunkId"] as string } : {}),
+    ...(matchedChars !== undefined ? { matchedChars } : {}),
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * additive grounding / 簇字段的防御处理：字段存在但非法 → 只丢弃非法标签，finding 本身保留
+ * （不因标签损坏丢掉一条问题；旧 JSON 没有这些字段时原样返回）。
+ */
+function stripInvalidGroundingFields(record: Record<string, unknown>, finding: ReviewFinding): ReviewFinding {
+  const invalid: string[] = [];
+  if (record["grounding"] !== undefined && readFindingGrounding(record["grounding"]) === undefined) {
+    invalid.push("grounding");
+  }
+  if (record["artifactSuspect"] !== undefined && typeof record["artifactSuspect"] !== "boolean") {
+    invalid.push("artifactSuspect");
+  }
+  if (record["artifactSuspectReason"] !== undefined && !isOneOf(FINDING_ARTIFACT_SUSPECT_REASONS, record["artifactSuspectReason"])) {
+    invalid.push("artifactSuspectReason");
+  }
+  if (record["artifactSuspectDetail"] !== undefined && typeof record["artifactSuspectDetail"] !== "string") {
+    invalid.push("artifactSuspectDetail");
+  }
+  for (const key of ["clusterId", "duplicateOf"]) {
+    if (record[key] !== undefined && (typeof record[key] !== "string" || record[key] === "")) {
+      invalid.push(key);
+    }
+  }
+  if (record["clusterSize"] !== undefined && (typeof record["clusterSize"] !== "number" || !Number.isInteger(record["clusterSize"]) || record["clusterSize"] < 1)) {
+    invalid.push("clusterSize");
+  }
+  if (invalid.length === 0) {
+    return finding;
+  }
+  const copy: Record<string, unknown> = { ...record };
+  for (const key of invalid) {
+    delete copy[key];
+  }
+  return copy as unknown as ReviewFinding;
 }
 
 /** 读取一组 finding（checkpoint / 报告 JSON），损坏条目丢弃并计数 */

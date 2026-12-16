@@ -358,6 +358,18 @@ export interface WorkflowDomainEventView {
 
 // ---- Existing-Paper Review（existing_paper_review 聚合报告） ----
 
+/** 确定性 grounding（Backend review/finding.ts；additive，旧报告没有） */
+export interface ReviewFindingGroundingView {
+  quoteLocated: boolean;
+  pages: number[];
+  reportedPage?: number;
+  location: "exact" | "fuzzy" | "not-located" | "section-level";
+  pageSource: "unit" | "chunk-range" | "none";
+  pageCorrected: boolean;
+  chunkId?: string;
+  matchedChars?: number;
+}
+
 /** 单条 ReviewFinding（Backend review/finding.ts） */
 export interface ReviewFindingView {
   findingId: string;
@@ -370,6 +382,42 @@ export interface ReviewFindingView {
   suggestion?: string;
   status: "open" | "resolved" | "dismissed";
   source: string;
+  /** additive：按 chunk.units 校正后的真实页码与定位等级（原始 page 不改写） */
+  grounding?: ReviewFindingGroundingView;
+  /** additive：版面残留嫌疑（页眉 / 页脚 / 重复标题）——只是标签 */
+  artifactSuspect?: boolean;
+  artifactSuspectReason?: "removed-header" | "removed-footer" | "duplicated-section-title";
+  artifactSuspectDetail?: string;
+  /** additive：同根因簇（成员 duplicateOf 指向 root） */
+  clusterId?: string;
+  duplicateOf?: string;
+  clusterSize?: number;
+}
+
+/** 正文覆盖清单（按字符记账；Backend paper/reviewCoverage.ts） */
+export interface ReviewTextCoverageView {
+  totalTextChars: number;
+  reviewedChars: number;
+  skippedChars: number;
+  failedChars: number;
+  unreviewed: Array<{ sectionId: string; title: string; chars: number; reason: string }>;
+  basis?: "stage-result" | "derived";
+}
+
+/** 显式覆盖块：旧的章节计数字段 + additive 的正文覆盖清单 / 未评估项 / 能力边界 */
+export interface ReviewCoverageView {
+  reviewableSections?: number;
+  reviewed?: number;
+  skipped?: number;
+  failed?: number;
+  complete?: boolean;
+  textCoverage?: ReviewTextCoverageView;
+  notEvaluated?: string[];
+  capabilityBoundary?: {
+    citationSemanticVerification?: "off" | "contradiction_only" | "full";
+    researchEvidenceConnected?: boolean;
+    visualContentEvaluated?: boolean;
+  };
 }
 
 /** GET /api/projects/:id/paper-review 的聚合报告（无报告为 null） */
@@ -394,6 +442,10 @@ export interface ExistingReviewReportView {
     dropped?: number;
     bySeverity: Record<string, number>;
     byCategory: Record<string, number>;
+    /** additive：章节计数 + 正文覆盖清单 + 未评估项 + 能力边界（旧报告没有） */
+    coverage?: ReviewCoverageView;
+    /** additive：同根因聚类概况 */
+    clusters?: { total: number; duplicateFindings: number };
   };
   citationIntegrity: {
     metadataByStatus?: Record<string, number>;

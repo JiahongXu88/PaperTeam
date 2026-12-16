@@ -189,7 +189,8 @@ export async function reconstructManuscriptFromPaper(options: ReconstructOptions
     bibLines.push(bibEntry(key, entry));
   });
 
-  // 正文章节：排除 References / 摘要；按 chunk 组装文本
+  // 正文章节：排除 References / 摘要 / 全部 front-matter 合成节（版面分析拆出的题名、另一种语言的摘要等，
+  // 它们不是带编号的正文节）；按 chunk 组装文本
   const chunksBySection = new Map<string, string[]>();
   for (const chunk of document.chunks) {
     const list = chunksBySection.get(chunk.sectionId) ?? [];
@@ -204,9 +205,13 @@ export async function reconstructManuscriptFromPaper(options: ReconstructOptions
   }
 
   const skipped = [document.referencesSectionId, document.abstractSectionId];
+  const frontMatterLeftOut: PaperSection[] = [];
   let bodySections: ReconstructSection[] = [];
   for (const section of document.sections) {
-    if (skipped.includes(section.sectionId)) {
+    if (skipped.includes(section.sectionId) || section.source === "front-matter") {
+      if (section.source === "front-matter" && !skipped.includes(section.sectionId)) {
+        frontMatterLeftOut.push(section);
+      }
       continue;
     }
     const text = (chunksBySection.get(section.sectionId) ?? []).join("\n\n").trim();
@@ -222,6 +227,13 @@ export async function reconstructManuscriptFromPaper(options: ReconstructOptions
       "IMPORT_VALIDATION",
       `论文正文结构过少（${bodySections.length} 个有效章节），无法重建可修订稿件；建议改用「快速 Review」`,
     );
+  }
+  // 摘要节之外还有成段文字的 front-matter（典型是双语论文的英文摘要）：这些文字不进入任何章节文件——
+  // 不能悄悄丢掉，如实说明去向。放在最前：返回给调用方的告警有条数上限
+  for (const section of frontMatterLeftOut) {
+    if ((chunksBySection.get(section.sectionId) ?? []).join("\n\n").trim().length >= MIN_SECTION_CHARS) {
+      warnings.push(`前置内容「${section.title}」不进入重建正文：重建稿只收录一种语言的摘要（outline.abstract）`);
+    }
   }
   for (const section of bodySections) {
     warnings.push(...section.warnings);

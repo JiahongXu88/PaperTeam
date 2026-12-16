@@ -426,13 +426,20 @@ describe("端到端：block 边界断词提取 + 核验 + 旧记录自动失效"
     await rm(root, { recursive: true, force: true });
   });
 
-  it("ReferenceExtractor：跨 block 断词在切单元前修复为软连字符标记，标题不再是 “Byte- track”", () => {
+  it("ReferenceExtractor：跨 block 断词拼合成词（标题不再是 “Byte- track”，也不含软连字符标记）；断词处保留连字符的写法留作 titleAlternatives", () => {
     const { references } = new ReferenceExtractor().extract(realLayoutDocument());
+    // v5：存储形态是拼合后的词；检索期由 buildQueryPlan 逐个尝试 titleAlternatives
     expect(references.map((r) => r.title)).toEqual([
-      `Byte${HYPHENATION_MARKER}track: Multi-object tracking by associating every detection box`,
-      `Observation-centric sort: Rethink${HYPHENATION_MARKER}ing sort for robust multi-object tracking`,
-      `Simple online and realtime tracking with a deep as${HYPHENATION_MARKER}sociation metric`,
+      "Bytetrack: Multi-object tracking by associating every detection box",
+      "Observation-centric sort: Rethinking sort for robust multi-object tracking",
+      "Simple online and realtime tracking with a deep association metric",
     ]);
+    expect(references.map((r) => r.titleAlternatives)).toEqual([
+      ["Byte-track: Multi-object tracking by associating every detection box"],
+      ["Observation-centric sort: Rethink-ing sort for robust multi-object tracking"],
+      ["Simple online and realtime tracking with a deep as-sociation metric"],
+    ]);
+    expect(references.every((r) => !r.rawText.includes(HYPHENATION_MARKER) && !(r.title ?? "").includes(HYPHENATION_MARKER))).toBe(true);
     expect(references.map((r) => stripHyphenationMarkers(r.title ?? ""))).toEqual([
       "Bytetrack: Multi-object tracking by associating every detection box",
       "Observation-centric sort: Rethinking sort for robust multi-object tracking",

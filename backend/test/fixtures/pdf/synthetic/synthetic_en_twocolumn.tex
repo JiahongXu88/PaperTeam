@@ -1,0 +1,123 @@
+% PaperTeam 合成回归夹具（原创虚构内容）：英文双栏、无页眉、页脚居中页码。
+% 反向验证用途：页眉识别不得误删正文；双栏段落不得跨栏串接；行末连字符与
+% 行内上下标拆出的片段要复原；编号标题 / 表格数字 / 公式号原样保留。
+\documentclass[10pt,twocolumn]{article}
+\usepackage[a4paper,top=0.78in,bottom=0.9in,left=0.72in,right=0.72in,columnsep=0.2in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage[hidelinks]{hyperref}
+\setlength{\parskip}{0pt}
+
+\title{Queueing Delay Estimation and Locker-Port Scheduling\\ for Campus Parcel Lockers during Peak Hours}
+\author{A.~Fiction and B.~Sample\\ \small Fictional Institute of Campus Logistics}
+\date{}
+
+\begin{document}
+\maketitle
+\thispagestyle{plain}
+
+\begin{abstract}
+During class breaks and the lunch hour, students arrive at dormitory parcel lockers in large numbers, and pickup queues grow within minutes. Existing locker-port allocation follows a first-come-first-served rule and ignores that pickup time varies with parcel size. This paper decomposes one pickup into searching, scanning and leaving stages, estimates the service time as the sum of stage durations, and derives the queue length from it. Using twelve weeks of self-service locker logs from one campus, we compare first-come-first-served allocation with size-based port assignment. The mean waiting time in peak hours decreases from 4.85 minutes to 3.62 minutes, a reduction of 25.4\% with a 95\% confidence interval of [19.8\%, 30.9\%]. The benefit in evening hours remains to be verified.
+\end{abstract}
+
+\section{Introduction}
+\label{sec:intro}
+
+Campus parcel lockers absorb most of the daily pickup traffic during class breaks and the lunch hour. Students tend to arrive within ten minutes after a lecture ends, so the queue in front of the lockers rises sharply and then falls as the crowd disperses. This pulsed arrival pattern leaves a port count designed for the average load undersized at peak hours and largely idle elsewhere.
+
+The time needed for one pickup is not a constant. A student first searches for the parcel among the compartments, then scans a code or types it to open the door, and finally removes the parcel and closes the door. All three stages depend on parcel size: bulky parcels take longer to move out of a compartment, whereas the scanning time of a small envelope is negligible. Earlier work treats the service time as a constant~\cite{ref:zh2018}, which underestimates the waiting time in long queues when parcel sizes differ.
+
+This paper estimates the duration distribution of each stage from locker logs and uses their sum as the service-time estimate. Based on the estimate, we compare two allocation rules: first-come-first-served, and size-based assignment that directs bulky parcels to wider ports. Our contributions are threefold. First, we give a staged estimate of the service time. Second, we propose a size-based allocation rule. Third, we quantify the change of the waiting time at peak hours on real logs. The estimate is conceptually close to adaptive motion estimation~\cite{ref:ame}, since both revise a prediction using the current observation before a decision is made.
+
+\section{Staged Service-Time Model}
+\label{sec:model}
+
+\subsection{Stage Decomposition}
+\label{sec:stages}
+
+Let $T_k$ denote the service time of the $k$-th pickup, and let $t^{\mathrm{s}}_k$, $t^{\mathrm{c}}_k$ and $t^{\mathrm{l}}_k$ denote the durations of the three stages. The service time is their sum:
+\begin{equation}
+  T_k = \sum_{i \in \{\mathrm{s},\mathrm{c},\mathrm{l}\}} t^{i}_k .
+  \label{eq:sum}
+\end{equation}
+Equivalently, the three terms can be written out as
+\begin{equation}
+  T_k = t^{\mathrm{s}}_k + t^{\mathrm{c}}_k + t^{\mathrm{l}}_k .
+  \label{eq:service}
+\end{equation}
+The searching stage depends on the compartment count $N$, the scanning stage on the parcel type, and the leaving stage on the port width $w$.
+
+\subsection{Queue-Length Estimate}
+\label{sec:queue}
+
+Let the arrival rate be $\lambda$ and the service rate be $\mu$, and write $\rho = \lambda / \mu$. For $\rho < 1$, the mean queue length is estimated as
+\begin{equation}
+  \hat{L} = \frac{\rho^{2}}{1 - \rho} + \rho ,
+  \label{eq:queue}
+\end{equation}
+and the mean waiting time follows from Eq.~\eqref{eq:queue} multiplied by the mean service time. As $\rho$ approaches one, the variance of the estimate grows quickly and the port count in Table~\ref{tab:ports} should be used as a correction.
+
+\begin{table}[t]
+  \centering
+  \caption{Peak-hour behavior of two allocation rules on twelve weeks of logs from one campus. Waiting time is in minutes.}
+  \label{tab:ports}
+  \small
+  \begin{tabular}{lccc}
+    \toprule
+    Rule & Mean wait & Queue P95 & Timeouts \\
+    \midrule
+    First-come-first-served & 4.85 & 11.2 & 63 \\
+    Size-based assignment & 3.62 & 8.4 & 31 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Table~\ref{tab:ports} compares the two rules. With size-based assignment the mean waiting time drops by 25.4\%, the queue P95 drops as well, and the number of timeouts is halved. The comparison comes from an offline replay of the same logs, so both rules share the same arrival sequence.
+
+\section{Experimental Setup}
+\label{sec:experiments}
+
+\subsection{Data and Protocol}
+\label{sec:data}
+
+The experiments use twelve weeks of self-service locker logs from one campus, with 48,210 pickup records in total. Each record carries a pickup timestamp, a compartment number, a parcel-size class, and the door-open duration. We split the data by week: the first ten weeks are used to estimate the stage durations, and the last two weeks are used for evaluation. The metrics are the mean waiting time at peak hours, the queue P95, and the number of timeouts, where a timeout means waiting longer than ten minutes.
+
+\subsection{Main Results}
+\label{sec:main}
+
+Table~\ref{tab:ports} has already listed the main results. To examine the stability of the estimate, we run ten-fold cross-validation on the ten estimation weeks; in every fold the correlation between the estimated and the measured waiting time is at least 0.86. When grouped by parcel-size class, bulky parcels show a clearly longer searching stage and small parcels a shorter scanning stage, which agrees with the stage decomposition of Section~\ref{sec:stages}. Reference~\cite{ref:attention} is cited only as a cross-field formatting example, and the dashcam dataset of reference~\cite{ref:city} is not used in our experiments.
+
+\subsection{Sensitivity to the Size Threshold}
+\label{sec:threshold}
+
+Size-based assignment needs a threshold that separates bulky parcels from small ones. We vary the threshold over five equally spaced values between the smallest and the largest recorded size class and rerun the replay for each value. The mean peak-hour waiting time changes monotonically with the threshold: a low threshold directs most parcels to the wide ports and reproduces the first-come-first-served behavior, whereas a very high threshold leaves almost all parcels in the narrow ports and also removes the benefit.
+
+The lowest waiting time in our replay is reached when roughly one third of the parcels are classified as bulky. This share is stable across the last two evaluation weeks, but it shifts by several percentage points when the estimate of the stage durations is recomputed on a single week. We therefore report results for the middle threshold only and treat the threshold as a hyperparameter that should be calibrated per site.
+
+\section{Discussion and Limitations}
+\label{sec:discussion}
+
+Our estimate relies on the parcel-size class recorded in the logs. The class is chosen manually by the courier at drop-off and is sometimes wrong. A wrong label sends a bulky parcel to a narrow port, lengthens the leaving stage, and makes the service time underestimated. Since the true parcel dimensions are unavailable, the direction and size of this bias cannot be quantified on the present data. In addition, twelve weeks cover only one semester, and the pickup pattern around holidays may differ from the pattern within the semester.
+
+A second limitation is the assumption behind the replay. The replay assumes that the arrival behavior of students is unchanged under both rules, but a shorter queue may attract some students to shift their pickup time, so the real benefit may be smaller than the replayed one. We did not run a randomized controlled experiment and cannot rule out this possibility. Nevertheless, keeping the arrival sequence identical across the two rules lets us compare the allocation rules on a common baseline, which keeps the replay informative and shows that a confidence interval should accompany the reported reduction.
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+We decomposed one pickup into searching, scanning and leaving stages, estimated the service time as the sum of the stage durations, and derived the queue length from it. On twelve weeks of self-service locker logs from one campus, we compared first-come-first-served allocation with size-based port assignment. In an offline replay with a shared arrival sequence, size-based assignment reduced the mean peak-hour waiting time from 4.85 minutes to 3.62 minutes, a reduction of 25.4\% with a 95\% confidence interval of [19.8\%, 30.9\%]. The benefit in evening hours, the bias introduced by wrong size labels, and possible changes in arrival behavior remain open questions for deployment.
+
+\begin{thebibliography}{9}
+\bibitem{ref:zh2018} M.~Zhang, S.~Li, H.~Wang, and X.~Zhao, ``A queueing model for campus parcel lockers based on arrival-rate estimation,'' \emph{Fictional Journal of Operations}, vol.~30, no.~2, pp. 289--297, 2018.
+
+\bibitem{ref:attention} A.~Vaswani, N.~Shazeer, N.~Parmar, J.~Uszkoreit, L.~Jones, A.~N. Gomez, L.~Kaiser, and I.~Polosukhin, ``Attention is all you need,'' in \emph{Advances in Neural Information Processing Systems}, 2017, pp. 5998--6008.
+
+\bibitem{ref:city} Z.~Che, G.~Li, T.~Li, \emph{et al.}, ``D2-City: A large-scale dashcam video dataset of diverse traffic scenarios,'' arXiv:1904.01975, 2019.
+
+\bibitem{ref:gao2027} L.~Qiao and B.~Han, ``A progressive smoothing framework for online multi-object tracking under camera ego-motion,'' \emph{Journal of Fictional Computing}, vol.~177, 2027, Art. no.~100254, online 29 October 2026.
+
+\bibitem{ref:ame} Q.~Wu and J.~Ma, ``A multi-object tracking method based on adaptive motion estimation for warehouse robots,'' \emph{Applied Fictional Sciences}, vol.~16, no.~22, 2026.
+
+\end{thebibliography}
+
+\end{document}

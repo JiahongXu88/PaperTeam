@@ -20,6 +20,7 @@ const SECTION_SOURCE_LABEL: Record<PaperSectionView["source"], string | undefine
   toc: undefined,
   "heading-pattern": "标题识别",
   "whole-document": "全文",
+  "front-matter": "题名与摘要",
 };
 
 function StructureRow({ section }: { section: PaperSectionView }) {

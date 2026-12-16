@@ -19,7 +19,16 @@ import type {
   ReferenceEntry,
 } from "../citation/integrity.js";
 import type { CitationSemanticMode } from "../citation/semanticMode.js";
-import type { ReviewFinding } from "./finding.js";
+import {
+  REVIEW_CAPABILITY_STATEMENTS,
+  REVIEW_NOT_EVALUATED,
+  REVIEW_NOT_EVALUATED_LABELS,
+  REVIEW_TEXT_COVERAGE_REASON_LABELS,
+  capabilityBoundary,
+  type ReviewCapabilityBoundary,
+  type ReviewTextCoverage,
+} from "../paper/reviewCoverage.js";
+import { severityRank, type ReviewFinding } from "./finding.js";
 
 export const REVIEW_EXPORT_VERSION = 1;
 
@@ -129,6 +138,10 @@ export interface ReviewExportInput {
       dropped?: number;
       bySeverity?: Record<string, number>;
       byCategory?: Record<string, number>;
+      /** additive：显式覆盖块（章节计数 + 正文覆盖清单 + 未评估项 + 能力边界；旧报告无此字段） */
+      coverage?: ReviewCoverageInput;
+      /** additive：同根因聚类概况 */
+      clusters?: { total: number; duplicateFindings: number };
     };
     citationIntegrity?: {
       metadataByStatus?: Record<string, number>;
@@ -165,6 +178,22 @@ export interface ReviewExportInput {
   gate?: { passed: boolean; reasons: string[]; rules: Array<{ rule: string; passed: boolean; detail: string }> } | null;
 }
 
+/** 报告里的覆盖块（与 backend paper/reviewCoverage 同形；从磁盘 JSON 读入，字段全部可选、渲染端防御） */
+export interface ReviewCoverageInput {
+  reviewableSections?: number;
+  reviewed?: number;
+  skipped?: number;
+  failed?: number;
+  complete?: boolean;
+  textCoverage?: Partial<ReviewTextCoverage> & Pick<ReviewTextCoverage, "totalTextChars" | "reviewedChars">;
+  notEvaluated?: string[];
+  capabilityBoundary?: {
+    citationSemanticVerification?: ReviewCapabilityBoundary["citationSemanticVerification"];
+    researchEvidenceConnected?: boolean;
+    visualContentEvaluated?: boolean;
+  };
+}
+
 export interface ReviewExportResult {
   markdown: string;
   fileName: string;
@@ -180,6 +209,33 @@ function truncate(text: string, max: number): string {
 
 function statusLabel(status: string): string {
   return STATUS_LABELS[status] ?? status;
+}
+
+/**
+ * 引用真实性状态文案（逐条记录）。记录带检索覆盖信息（v5 lookupCoverage）时按后端结论点明依据：
+ *   经完整查询无匹配（各来源都回答了）/ 无匹配（部分来源未回答）/
+ *   未核验（查询不充分）/ 未核验（检索不完整）；
+ * 旧记录（无 lookupCoverage）保持原文案。与前端 status.ts 的 metadataStatusText 一致。
+ */
+export function citationStatusLabel(record: Pick<CitationVerificationRecord, "status" | "lookupCoverage">): string {
+  const base = statusLabel(record.status);
+  const outcome = record.lookupCoverage?.outcome;
+  if (outcome === undefined) {
+    return base;
+  }
+  if (record.status === "NOT_FOUND") {
+    if (outcome === "complete_no_match") {
+      return "经完整查询无匹配";
+    }
+    return outcome === "no_answer" || outcome === "query_degraded" ? "未核验（检索不完整）" : "无匹配（部分来源未回答）";
+  }
+  if (record.status === "UNRESOLVED") {
+    return outcome === "query_degraded" ? "未核验（查询不充分）" : "未核验（检索不完整）";
+  }
+  if (record.status === "PROVIDER_ERROR") {
+    return "未核验（检索不完整）";
+  }
+  return base;
 }
 
 function verdictLabel(verdict: string): string {
@@ -254,6 +310,10 @@ export class ReviewReportExporter {
 
     // ---- 引用真实性核验 ----
     push("## 引用真实性核验（Layer 1：外部权威源比对）", "");
+    push(
+      "> 元数据核验只比对题名 / 作者 / 年份 / 标识符与权威源记录是否一致，不代表该引用在语义上支持正文论断（论断与引用的一致性见下文「语义核验」）。",
+      "",
+    );
     const statusOrder: CitationMetadataStatus[] = [
       "VERIFIED",
       "METADATA_MISMATCH",
@@ -397,25 +457,31 @@ export class ReviewReportExporter {
     if (findings.length === 0) {
       push("本轮审阅未记录问题。", "");
     } else {
+      // 同根因簇：成员折叠在 root 下（全部可见，未删除任何一条）；簇按成员最高严重度归段
+      const grouped = groupFindingClusters(findings);
+      const collapsed = findings.filter((finding) => finding.duplicateOf !== undefined).length;
+      if (collapsed > 0) {
+        push(
+          `共 ${findings.length} 条发现，其中 ${collapsed} 条与更早的条目同根因（已折叠在对应条目下，全部可见，未删除任何一条）。`,
+          "",
+        );
+      }
       for (const severity of ["critical", "major", "minor", "info"] as const) {
-        const list = findings.filter((f) => f.severity === severity);
-        if (list.length === 0) {
+        const standalone = grouped.standalone.filter((finding) => finding.severity === severity);
+        const clusters = grouped.clusters.filter((cluster) => cluster.severity === severity);
+        if (standalone.length === 0 && clusters.length === 0) {
           continue;
         }
-        push(`### ${SEVERITY_LABELS[severity] ?? severity}（${list.length} 条）`, "");
-        for (const finding of list) {
-          const location =
-            finding.page !== undefined
-              ? `第 ${finding.page} 页`
-              : finding.sectionId !== undefined
-                ? (sectionTitle.get(finding.sectionId) ?? finding.sectionId)
-                : "（未定位）";
-          push(
-            `- **${location}${finding.sectionId !== undefined ? `（${sectionTitle.get(finding.sectionId) ?? finding.sectionId}）` : ""}｜${CATEGORY_LABELS[finding.category] ?? finding.category}**`,
-            `  - 问题：${esc(finding.message)}`,
-            ...(finding.claimText !== undefined ? [`  - 相关论断：「${esc(truncate(finding.claimText, CLAIM_MAX_CHARS))}」`] : []),
-            ...(finding.suggestion !== undefined ? [`  - 建议：${esc(finding.suggestion)}`] : []),
-          );
+        push(
+          `### ${SEVERITY_LABELS[severity] ?? severity}（${standalone.length + clusters.length} 条${clusters.length > 0 ? `，含 ${clusters.length} 组同根因` : ""}）`,
+          "",
+        );
+        const entries: Array<{ order: number; lines: string[] }> = [
+          ...standalone.map((finding) => ({ order: grouped.orderOf(finding), lines: this.describeFindingLines(finding, sectionTitle) })),
+          ...clusters.map((cluster) => ({ order: grouped.orderOf(cluster.root), lines: this.describeClusterLines(cluster, sectionTitle) })),
+        ].sort((a, b) => a.order - b.order);
+        for (const entry of entries) {
+          push(entry.lines.join("\n"));
         }
         push("");
       }
@@ -445,6 +511,9 @@ export class ReviewReportExporter {
       }
       push("");
     }
+
+    // ---- 正文覆盖与能力边界（additive：旧报告无 textCoverage 时如实说明未记录）----
+    push(...renderCoverageBlock(report.review.coverage, semanticMode));
 
     // ---- Quality Gate ----
     push("## Quality Gate", "");
@@ -540,7 +609,8 @@ export class ReviewReportExporter {
     lines.push(
       `- 作者/年份：${reference?.authors?.slice(0, 3).join("，") ?? "—"}${(reference?.authors?.length ?? 0) > 3 ? " 等" : ""}，${reference?.year ?? "—"}`,
       `- 类型：${KIND_LABELS[record.kind ?? "scholarly_paper"] ?? record.kind ?? "学术论文"}`,
-      `- 状态：${STATUS_EMOJI[record.status] ?? ""} ${statusLabel(record.status)}${record.probableFabrication ? "（疑似虚构，需人工确认）" : ""}`,
+      `- 状态：${STATUS_EMOJI[record.status] ?? ""} ${citationStatusLabel(record)}${record.probableFabrication ? "（疑似虚构，需人工确认）" : ""}`,
+      ...(record.lookupCoverage !== undefined ? [`- 检索覆盖：${record.lookupCoverage.note}`] : []),
     );
     if (canonical !== undefined) {
       lines.push(`- Canonical 来源：${canonical.provider}（${canonical.recordId || "—"}）`);
@@ -578,6 +648,34 @@ export class ReviewReportExporter {
     lines.push(`- 所在位置：第 ${reference?.page ?? "—"} 页${reference?.sectionId !== undefined ? `（${sectionTitle.get(reference.sectionId) ?? reference.sectionId}）` : ""}`);
     lines.push("");
     return lines.join("\n");
+  }
+
+  /** 单条 finding：定位（原文定位 / 已校正 / 仅章节级）+ 标签（未核实意见 / 版面残留）+ 问题 / 论断 / 建议 */
+  private describeFindingLines(finding: ReviewFinding, sectionTitle: Map<string, string>): string[] {
+    const location = findingLocationText(finding, sectionTitle);
+    const section = finding.sectionId !== undefined ? `（${sectionTitle.get(finding.sectionId) ?? finding.sectionId}）` : "";
+    const clusterTag = finding.clusterSize !== undefined && finding.clusterSize > 1 ? `〔同根因 ${finding.clusterSize} 条〕` : "";
+    return [
+      `- **${location}${section}｜${CATEGORY_LABELS[finding.category] ?? finding.category}**${clusterTag}`,
+      `  - 问题：${esc(finding.message)}`,
+      ...(finding.claimText !== undefined ? [`  - 相关论断：「${esc(truncate(finding.claimText, CLAIM_MAX_CHARS))}」`] : []),
+      ...findingLabelLines(finding),
+      ...(finding.suggestion !== undefined ? [`  - 建议：${esc(finding.suggestion)}`] : []),
+    ];
+  }
+
+  /** 同根因簇：root 条目 + 折叠在其下的全部成员（逐条可见；不按严重度丢成员） */
+  private describeClusterLines(cluster: FindingClusterGroup, sectionTitle: Map<string, string>): string[] {
+    return [
+      ...this.describeFindingLines(cluster.root, sectionTitle),
+      ...cluster.members.map((member) =>
+        [
+          `    - 重复项 ${member.findingId}｜${SEVERITY_LABELS[member.severity] ?? member.severity}｜${findingLocationText(member, sectionTitle)}`,
+          `      问题：${esc(member.message)}`,
+          ...(member.suggestion !== undefined ? [`      建议：${esc(member.suggestion)}`] : []),
+        ].join("\n"),
+      ),
+    ];
   }
 
   /** 单条 claim-citation 记录（详细 / 紧凑两种形态；v4 记录 = 原子论断 × 引用组） */
@@ -637,7 +735,7 @@ export class ReviewReportExporter {
         (claim.referenceIds?.length ?? 1) > 1
           ? `  - 被引文献组：${claim.groupRawText ?? `[${numbers}]`}（${claim.referenceIds!.length} 篇共同支撑，成员 [${numbers}]）`
           : `  - 被引文献：[${numbers}]`,
-        `  - 文献真实性：${statusLabel(metadata?.status ?? "SKIPPED_NO_METADATA")}`,
+        `  - 文献真实性：${metadata !== undefined ? citationStatusLabel(metadata) : statusLabel("SKIPPED_NO_METADATA")}`,
         `  - 理由：${esc(claim.reason ?? "—")}`,
       );
       if (claim.excludedReferenceIds !== undefined && claim.excludedReferenceIds.length > 0) {
@@ -693,4 +791,160 @@ function durationBetween(startedAt: string | undefined, finishedAt: string | und
   }
   const ms = Date.parse(finishedAt) - Date.parse(startedAt);
   return Number.isFinite(ms) && ms >= 0 ? ms : undefined;
+}
+
+// ---- finding grounding / 同根因簇 / 正文覆盖（additive 字段的渲染；旧报告无这些字段时按原样渲染）----
+
+interface FindingClusterGroup {
+  root: ReviewFinding;
+  members: ReviewFinding[];
+  /** 成员中的最高严重度（簇归入该 severity 段，不因 root 严重度低而把高严重度成员藏起来） */
+  severity: ReviewFinding["severity"];
+}
+
+/**
+ * 把带 duplicateOf 的成员折叠到 root 下：standalone = 未入簇的条目（含指向不存在 root 的孤儿成员，
+ * 保证任何条目都不会消失）；clusters = root + 成员。全部保留，只决定呈现位置。
+ */
+function groupFindingClusters(findings: ReviewFinding[]): {
+  standalone: ReviewFinding[];
+  clusters: FindingClusterGroup[];
+  orderOf: (finding: ReviewFinding) => number;
+} {
+  const order = new Map(findings.map((finding, index) => [finding.findingId, index] as const));
+  const membersByRoot = new Map<string, ReviewFinding[]>();
+  for (const finding of findings) {
+    if (finding.duplicateOf !== undefined) {
+      const list = membersByRoot.get(finding.duplicateOf) ?? [];
+      list.push(finding);
+      membersByRoot.set(finding.duplicateOf, list);
+    }
+  }
+  const clusters: FindingClusterGroup[] = [];
+  const standalone: ReviewFinding[] = [];
+  for (const finding of findings) {
+    if (finding.duplicateOf !== undefined) {
+      continue;
+    }
+    const members = membersByRoot.get(finding.findingId) ?? [];
+    if (members.length === 0) {
+      standalone.push(finding);
+      continue;
+    }
+    clusters.push({
+        root: finding,
+        members,
+        severity: [finding, ...members].reduce((a, b) => (severityRank(b.severity) > severityRank(a.severity) ? b : a)).severity,
+      });
+  }
+  const rootIds = new Set(clusters.map((cluster) => cluster.root.findingId));
+  for (const finding of findings) {
+    if (finding.duplicateOf !== undefined && !rootIds.has(finding.duplicateOf)) {
+      standalone.push(finding);
+    }
+  }
+  standalone.sort((a, b) => (order.get(a.findingId) ?? 0) - (order.get(b.findingId) ?? 0));
+  return { standalone, clusters, orderOf: (finding) => order.get(finding.findingId) ?? 0 };
+}
+
+/** 定位文字：原文定位页（chunk.units 级）/ chunk 级页范围 / 仅章节级 / 旧报告的自报页码或章节 */
+function findingLocationText(finding: ReviewFinding, sectionTitle: Map<string, string>): string {
+  const grounding = finding.grounding;
+  if (grounding !== undefined) {
+    if (grounding.quoteLocated && grounding.pages.length > 0) {
+      const pages =
+        grounding.pages.length === 1
+          ? `第 ${grounding.pages[0]} 页`
+          : `第 ${grounding.pages[0]}–${grounding.pages[grounding.pages.length - 1]} 页`;
+      const basis = grounding.pageSource === "unit" ? "原文定位" : grounding.pages.length > 1 ? "chunk 级定位，未精确到页" : "原文定位";
+      return `${pages}（${basis}）`;
+    }
+    if (grounding.location === "not-located" || grounding.location === "section-level") {
+      return finding.sectionId !== undefined || finding.chunkId !== undefined ? "仅章节级定位" : "（未定位）";
+    }
+  }
+  return finding.page !== undefined
+    ? `第 ${finding.page} 页`
+    : finding.sectionId !== undefined
+      ? (sectionTitle.get(finding.sectionId) ?? finding.sectionId)
+      : "（未定位）";
+}
+
+/** grounding / 版面残留标签（文字语义自足；只加标签，不改问题本身） */
+function findingLabelLines(finding: ReviewFinding): string[] {
+  const lines: string[] = [];
+  const grounding = finding.grounding;
+  if (grounding !== undefined) {
+    if (grounding.location === "not-located") {
+      lines.push("  - 标签：引文未在原文定位，属未核实意见（按「局部无法验证」对待，请对照 PDF 复核）");
+    } else if (grounding.location === "fuzzy") {
+      lines.push("  - 标签：模糊定位（模型引文与原文略有出入，按前缀 / 窗口匹配；页码可信，引文措辞未必逐字）");
+    } else if (grounding.location === "section-level") {
+      lines.push("  - 标签：无引文，仅章节级定位（未核实到原文句子）");
+    }
+    if (grounding.pageCorrected && grounding.reportedPage !== undefined) {
+      lines.push(`  - 定位：模型自报第 ${grounding.reportedPage} 页，已按原文校正`);
+    } else if (grounding.quoteLocated && grounding.pageSource === "chunk-range" && grounding.pages.length > 1) {
+      lines.push("  - 定位：旧版解析产物只有 chunk 页范围，未精确到页");
+    }
+  }
+  if (finding.artifactSuspect === true) {
+    const reason =
+      finding.artifactSuspectReason === "removed-header"
+        ? "命中已移除的页眉片段"
+        : finding.artifactSuspectReason === "removed-footer"
+          ? "命中已移除的页脚片段"
+          : "章节标题被页眉重复";
+    lines.push(
+      `  - 标签：疑似版面残留（${reason}${finding.artifactSuspectDetail !== undefined ? `：${esc(finding.artifactSuspectDetail)}` : ""}）——可能是解析产物里的页眉 / 页脚残留，需对照 PDF 复核，不一定是论文问题`,
+    );
+  }
+  return lines;
+}
+
+/** 正文覆盖清单 + 未评估项 + 本次 run 的能力边界（旧报告无清单时如实说明未记录） */
+function renderCoverageBlock(coverage: ReviewCoverageInput | undefined, semanticMode: CitationSemanticMode): string[] {
+  const lines: string[] = ["## 正文覆盖与能力边界", ""];
+  const textCoverage = coverage?.textCoverage;
+  if (textCoverage !== undefined && typeof textCoverage.totalTextChars === "number") {
+    const total = textCoverage.totalTextChars;
+    const reviewed = textCoverage.reviewedChars ?? 0;
+    const percent = total > 0 ? Math.round((reviewed / total) * 100) : 0;
+    lines.push(
+      `- 正文覆盖：已审阅 ${reviewed} / ${total} 字（${percent}%）；跳过 ${textCoverage.skippedChars ?? 0} 字；失败 ${textCoverage.failedChars ?? 0} 字`,
+    );
+    const unreviewed = textCoverage.unreviewed ?? [];
+    if (unreviewed.length > 0) {
+      lines.push("- 未审阅章节（逐条列原因）：");
+      for (const entry of unreviewed) {
+        const reason = REVIEW_TEXT_COVERAGE_REASON_LABELS[entry.reason] ?? entry.reason;
+        lines.push(`  - ${esc(entry.sectionId)} ${esc(entry.title)}：${entry.chars} 字——${reason}（${entry.reason}）`);
+      }
+    }
+    lines.push("- 章节计数与解析质量（extractionQuality）不等于文本覆盖率：以上按字符记账，审阅结论只覆盖已审阅的文本。");
+  } else {
+    lines.push(
+      "- 正文覆盖：该报告未记录正文覆盖清单（旧版报告）——章节计数与解析质量（extractionQuality）不等于文本覆盖率，无法据此推断审阅了多少文本。",
+    );
+  }
+  const notEvaluated = coverage?.notEvaluated !== undefined && coverage.notEvaluated.length > 0 ? coverage.notEvaluated : [...REVIEW_NOT_EVALUATED];
+  lines.push(`- 未评估：${notEvaluated.map((item) => `${REVIEW_NOT_EVALUATED_LABELS[item as keyof typeof REVIEW_NOT_EVALUATED_LABELS] ?? item}（${item}）`).join("；")}`);
+  // 能力边界：报告自带声明优先；旧报告缺省 → 语义核验模式按本轮 mode，其余两项是本工作流的固定事实
+  const reported = coverage?.capabilityBoundary;
+  const derived = capabilityBoundary(semanticMode);
+  lines.push(
+    `- ${REVIEW_CAPABILITY_STATEMENTS.citationSemanticVerification(reported?.citationSemanticVerification ?? derived.citationSemanticVerification)}`,
+    `- ${
+      reported?.researchEvidenceConnected === true
+        ? "研究证据：已接入（报告自带声明）"
+        : REVIEW_CAPABILITY_STATEMENTS.researchEvidenceConnected(false)
+    }`,
+    `- ${
+      reported?.visualContentEvaluated === true
+        ? "视觉内容：已评估（报告自带声明）"
+        : REVIEW_CAPABILITY_STATEMENTS.visualContentEvaluated(false)
+    }`,
+    "",
+  );
+  return lines;
 }
