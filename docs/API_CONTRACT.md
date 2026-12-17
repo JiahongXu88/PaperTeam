@@ -596,6 +596,25 @@
 >   走 M4.3 PDF Review Foundation 链路（PaperMap → Citation Integrity →
 >   ReviewContextBuilder 分章节 → ReviewFinding → 聚合报告），与旧
 >   `POST /api/projects/:id/review`（manuscriptDigest 三路审稿）互不复用。
+>
+> 2026-12-17 审稿上下文与全文级 pass（印刷节号映射 / 中英文关键节）：论文印刷的
+> 节号与章节 id（SECxx）是两套编号。分节审阅上下文的「全文导航」对标题本身不带
+> 节号的章节在标题后标「（节号 N）」，并说明两套编号不是位置对应关系。
+> 「第 N 节」的定位：文档能识别出印刷节号（章节标题里的编号，或该章节第一个正文行
+> 以该编号开头且其余部分等于章节标题）时只按节号索引；这个号不在索引里、或对应多个
+> 章节 → 不定位，并在上下文里写明（按「局部无法验证」处理），不按章节位置推断；
+> 文档没有任何印刷节号时沿用旧逻辑（标题编号 → heading 单元 → 位置推断，
+> `inferred: true`）。run checkpoint `review.sections.contextLedgers[*]` 新增可选字段
+> `navigation.sectionsNumbered`（导航里带印刷节号的章节条数）与
+> `crossReference.referenced[].reason`（`not_numbered | ambiguous`）；旧 run 没有这些
+> 字段。全文级 pass（`review.fullpaper`）：抽取调用带的关键章节按角色选（引言 /
+> 结论 / 讨论与局限 / 贡献，中英文标题都认；引言、结论、讨论取最顶层，贡献小节随
+> 引言一起进入；摘要只在概览里没有摘要时才补入；关键章节正文含下级节），导航索引行
+> 带印刷节号。批判调用在抽取引用的章节之外，保底补入抽取没有引用的关键节（合计
+> 不超过批判预算的一半，与引用节不重复）。覆盖台账 `coverage` 新增可选字段
+> `keySections[] { sectionId, role, chars, truncated }`、`keySectionsOmitted[]`、
+> `reservedKeySections`、`reservedKeySectionsOmitted[]`、`referencedOmitted[]`；没有
+> 新增端点，Web / CLI 不展示这份台账（只在 run checkpoint 里）。
 - **M11.1.4 `topic_survey`（Topic → Survey）**：M11.2 起终点从「冻结大纲」
   扩展为「综述论文 PDF」——前段研究链（M11.1.4）不变，大纲确认后接入
   **idea_to_paper 共享后段**（同 id 同语义）：`hitl.outline_confirm`

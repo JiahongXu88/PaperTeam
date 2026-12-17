@@ -24,6 +24,7 @@ import { containsTerm, sentenceAt } from "../review/claimAuditText.js";
 import type { PaperChunk } from "./types.js";
 import type { PaperStore } from "./PaperStore.js";
 import { titleLanguageNote } from "../citation/titleLanguage.js";
+import { buildSectionNumberIndex, printedNumberOf, resolveSectionNumber, type SectionNumberIndex } from "./sectionNumbering.js";
 
 /**
  * 各部分预算（字符）——超限截断 / 省略并在 ledger 中如实反映。
@@ -102,10 +103,19 @@ export interface ReviewContextLedger {
     summaryBudgetExhausted: boolean;
     missingSummaries: number;
     frontMatterSections: number;
+    /** 能确定印刷节号的章节数（additive；0 = 文档没有可识别的印刷节号） */
+    sectionsNumbered?: number;
   };
   crossReference: {
     /** referenced：当前章节提到的全部目标；found = 在语料中定位到；inPrompt = 目标就在本次 prompt 的章节里 */
-    referenced: Array<{ kind: CrossReferenceKind; label: string; found: boolean; inPrompt?: boolean }>;
+    referenced: Array<{
+      kind: CrossReferenceKind;
+      label: string;
+      found: boolean;
+      inPrompt?: boolean;
+      /** 「第 N 节」未定位的原因：not_numbered = 论文的章节编号里没有这个节号；ambiguous = 同一节号对应多个章节 */
+      reason?: "not_numbered" | "ambiguous";
+    }>;
     included: Array<{
       kind: CrossReferenceKind;
       label: string;
@@ -365,29 +375,50 @@ interface SectionTarget {
   headingLine?: string;
 }
 
-/** 「第 N 节」的目标章节：标题编号 → heading 单元编号 → 按一级章节位置推断 */
+type SectionTargetResolution =
+  | { status: "resolved"; target: SectionTarget }
+  | { status: "unresolved"; reason?: "not_numbered" | "ambiguous" };
+
+/**
+ * 「第 N 节」的目标章节。N 是论文印刷的节号，与内部章节 id（SECxx）是两套编号，没有位置
+ * 对应关系（印刷节号可以从 0 起，也有的节不编号）。
+ *   - 文档能识别出印刷节号（见 sectionNumbering.ts）→ 只按节号索引定位；这个号不在索引里、
+ *     或同一节号对应多节（附录重新编号等）→ 不定位并给出原因，不按章节位置猜。此前取语料里
+ *     第一个「以 N 开头」的 heading 单元，被误标成标题的伪代码行「4: end if」会抢在真正的
+ *     节标题前面。
+ *   - 文档没有任何可识别的印刷节号 → 沿用旧逻辑：标题编号 → heading 单元编号 →
+ *     按一级章节位置推断（如实标注 inferred）。
+ */
 function resolveSectionTarget(
   number: string,
   corpus: PaperChunk[],
   sections: Array<{ sectionId: string; title: string; level: number; source: string }>,
-): SectionTarget | undefined {
+  numbers: SectionNumberIndex,
+): SectionTargetResolution {
+  if (numbers.bySection.size > 0) {
+    const resolved = resolveSectionNumber(numbers, number);
+    if (resolved.status === "unique") {
+      return { status: "resolved", target: { sectionId: resolved.sectionId, inferred: false } };
+    }
+    return { status: "unresolved", reason: resolved.status };
+  }
   const titleRe = sectionTitleRegExp(number);
   const titled = sections.find((entry) => titleRe.test(entry.title.trim()));
   if (titled !== undefined) {
-    return { sectionId: titled.sectionId, inferred: false };
+    return { status: "resolved", target: { sectionId: titled.sectionId, inferred: false } };
   }
   const headingChunk = corpus.find((chunk) =>
     (chunk.units ?? []).some((unit) => unit.role === "heading" && titleRe.test(chunk.text.slice(unit.start, unit.end).trim())),
   );
   if (headingChunk !== undefined) {
-    return { sectionId: headingChunk.sectionId, inferred: false };
+    return { status: "resolved", target: { sectionId: headingChunk.sectionId, inferred: false } };
   }
   const topLevel = sections.filter((entry) => entry.source !== "front-matter" && entry.level === 1);
   const index = Number(number.split(".")[0]) - 1;
   if (Number.isInteger(index) && index >= 0 && index < topLevel.length) {
-    return { sectionId: topLevel[index]!.sectionId, inferred: true };
+    return { status: "resolved", target: { sectionId: topLevel[index]!.sectionId, inferred: true } };
   }
-  return undefined;
+  return { status: "unresolved" };
 }
 
 /** 节摘录：无可用摘要时的开头文本（去掉标题行，压平换行，有界） */
@@ -618,9 +649,10 @@ export class ReviewContextBuilder {
     // 1. 论文概览（不含全文）
     const overview = await this.buildOverview(projectId, document);
     // 2. 全文导航：其他每个章节必列（id / 标题 / 层级 / 页范围 / 字数），摘要只在预算内
-    const navigation = buildNavigation(document, map, new Set([sectionId]));
+    const sectionNumbers = buildSectionNumberIndex(document.sections, document.chunks);
+    const navigation = buildNavigation(document, map, new Set([sectionId]), sectionNumbers);
     // 3. 跨章节引用材料 + 术语定义（语料 = 不在 prompt 里的 chunks）
-    const crossReference = buildCrossReference(document, new Set([sectionId]), map);
+    const crossReference = buildCrossReference(document, new Set([sectionId]), map, sectionNumbers);
     // 4. 当前 section 全文
     const sectionText = chunks
       .map((chunk) => `[${chunk.chunkId} p${chunk.pageStart}-${chunk.pageEnd}]\n${chunk.text}`)
@@ -747,7 +779,8 @@ export class ReviewContextBuilder {
     // 1. 论文概览（与单节路径一致）
     const overview = await this.buildOverview(projectId, document);
     // 2. 全文导航：批内章节整体排除（它们以全文形式在场）
-    const navigation = buildNavigation(document, map, wanted);
+    const sectionNumbers = buildSectionNumberIndex(document.sections, document.chunks);
+    const navigation = buildNavigation(document, map, wanted, sectionNumbers);
     // 3. 批内各节全文（文档顺序；每节独立标注供 sectionId 锚定）
     const sectionText = sections
       .map((section) => {
@@ -759,7 +792,7 @@ export class ReviewContextBuilder {
       })
       .join("\n\n");
     // 4. 跨章节引用材料 + 术语定义（语料 = 批外 chunks）
-    const crossReference = buildCrossReference(document, wanted, map);
+    const crossReference = buildCrossReference(document, wanted, map, sectionNumbers);
     // 5. 相关引用（按节分组标注）
     const citationBlock = buildCitationBlock(
       sections.flatMap((section) => (options.citationsBySection?.get(section.sectionId) ?? []).map((entry) => ({ entry, sectionId: section.sectionId }))),
@@ -827,11 +860,15 @@ type NavigationDocument = {
   chunks: PaperChunk[];
 };
 
-/** 全文导航：每个其他章节一行（id / 标题 / 层级 / 页范围 / 字数）；摘要按预算纳入，省略 / 截断如实标注 */
+/**
+ * 全文导航：每个其他章节一行（id / 标题 / 印刷节号 / 层级 / 页范围 / 字数）；摘要按预算纳入，省略 / 截断如实标注。
+ * 标题本身不带节号的章节在标题后标出印刷节号（「（节号 4）」），并在末尾说明两套编号的关系。
+ */
 function buildNavigation(
   document: NavigationDocument,
   map: { sections?: Array<{ sectionId: string; summary?: { status?: string; summary?: string } }> } | null,
   excluded: ReadonlySet<string>,
+  numbers: SectionNumberIndex,
 ): NavigationBuild {
   const summaries = new Map((map?.sections ?? []).map((entry) => [entry.sectionId, entry.summary]));
   const charsBySection = new Map<string, number>();
@@ -847,15 +884,21 @@ function buildNavigation(
     summaryBudgetExhausted: false,
     missingSummaries: 0,
     frontMatterSections: 0,
+    sectionsNumbered: 0,
   };
   const lines: string[] = [];
   let summaryChars = 0;
+  let numberedListed = 0;
   for (const entry of document.sections) {
     if (excluded.has(entry.sectionId)) {
       continue;
     }
     const chars = charsBySection.get(entry.sectionId) ?? 0;
-    const meta = `- ${entry.sectionId} ${entry.title} L${entry.level} p${entry.pageStart}-${entry.pageEnd} ${chars} 字`;
+    const printed = printedNumberOf(entry, numbers);
+    if (printed !== undefined) {
+      numberedListed += 1;
+    }
+    const meta = `- ${entry.sectionId} ${entry.title}${printed !== undefined ? `（节号 ${printed}）` : ""} L${entry.level} p${entry.pageStart}-${entry.pageEnd} ${chars} 字`;
     stats.sectionsListed += 1;
     if (entry.source === "front-matter") {
       stats.frontMatterSections += 1;
@@ -892,6 +935,10 @@ function buildNavigation(
     }
     lines.push(`${meta}：${truncated ? `${text}…（摘要截断）` : text}`);
   }
+  stats.sectionsNumbered = numberedListed;
+  if (numberedListed > 0) {
+    lines.push("（「节号 N」是论文印刷的节号，与章节 id（SECxx）是两套编号；报告问题时用章节 id）");
+  }
   return { text: lines.join("\n"), stats };
 }
 
@@ -912,6 +959,7 @@ function buildCrossReference(
   document: NavigationDocument,
   excluded: ReadonlySet<string>,
   map: { sections?: Array<{ sectionId: string; summary?: { status?: string; summary?: string } }> } | null,
+  numbers: SectionNumberIndex,
 ): CrossReferenceBuild {
   const currentChunks = document.chunks.filter((chunk) => excluded.has(chunk.sectionId));
   const corpus = document.chunks.filter((chunk) => !excluded.has(chunk.sectionId));
@@ -929,11 +977,17 @@ function buildCrossReference(
   for (const mention of findReferenceMentions(currentText)) {
     try {
       if (mention.kind === "section") {
-        const target = resolveSectionTarget(mention.number, corpus, document.sections);
-        if (target === undefined) {
-          stats.referenced.push({ kind: mention.kind, label: mention.label, found: false });
+        const resolution = resolveSectionTarget(mention.number, corpus, document.sections, numbers);
+        if (resolution.status !== "resolved") {
+          stats.referenced.push({
+            kind: mention.kind,
+            label: mention.label,
+            found: false,
+            ...(resolution.reason !== undefined ? { reason: resolution.reason } : {}),
+          });
           continue;
         }
+        const target = resolution.target;
         if (excluded.has(target.sectionId)) {
           stats.referenced.push({ kind: mention.kind, label: mention.label, found: true, inPrompt: true });
           continue;
@@ -996,8 +1050,14 @@ function buildCrossReference(
     }
   }
   const notFound = stats.referenced.filter((entry) => !entry.found);
-  if (notFound.length > 0) {
-    lines.push(`（当前章节还提到 ${notFound.map((entry) => entry.label).join("、")}，但其题注 / 内容不在提供的文本里：${LOCAL_UNVERIFIABLE_HINT}）`);
+  const unresolvedSections = notFound.filter((entry) => entry.reason !== undefined);
+  // 「第 N 节」在论文的章节编号里没有唯一对应：与「内容不在提供的文本里」是两回事，分开说明
+  if (unresolvedSections.length > 0) {
+    lines.push(`（当前章节还提到 ${unresolvedSections.map((entry) => entry.label).join("、")}，但论文的章节编号里没有唯一对应的章节：${LOCAL_UNVERIFIABLE_HINT}）`);
+  }
+  const missing = notFound.filter((entry) => entry.reason === undefined);
+  if (missing.length > 0) {
+    lines.push(`（当前章节还提到 ${missing.map((entry) => entry.label).join("、")}，但其题注 / 内容不在提供的文本里：${LOCAL_UNVERIFIABLE_HINT}）`);
   }
   if (stats.omitted.length > 0) {
     lines.push(`（另有 ${stats.omitted.length} 项引用材料因预算未纳入：${stats.omitted.map((entry) => entry.label).join("、")}；${LOCAL_UNVERIFIABLE_HINT}）`);
