@@ -19,6 +19,7 @@ import type {
   ReferenceEntry,
 } from "../citation/integrity.js";
 import type { CitationSemanticMode } from "../citation/semanticMode.js";
+import { isTitleLanguagePendingOnly, titleLanguageNote } from "../citation/titleLanguage.js";
 import {
   REVIEW_CAPABILITY_STATEMENTS,
   REVIEW_NOT_EVALUATED,
@@ -226,7 +227,13 @@ function statusLabel(status: string): string {
  *   未核验（查询不充分）/ 未核验（检索不完整）；
  * 旧记录（无 lookupCoverage）保持原文案。与前端 status.ts 的 metadataStatusText 一致。
  */
-export function citationStatusLabel(record: Pick<CitationVerificationRecord, "status" | "lookupCoverage">): string {
+export function citationStatusLabel(
+  record: Pick<CitationVerificationRecord, "status" | "lookupCoverage" | "mismatches">,
+): string {
+  // v6：差异只有题名语言差异（语种不同且无原文题名可比）→ 不写成「元数据不一致」
+  if (record.status === "METADATA_MISMATCH" && isTitleLanguagePendingOnly(record)) {
+    return "题名语言差异（待核验）";
+  }
   const base = statusLabel(record.status);
   const outcome = record.lookupCoverage?.outcome;
   if (outcome === undefined) {
@@ -703,9 +710,15 @@ export class ReviewReportExporter {
     } else {
       lines.push("- DOI：暂无（未获得 canonical 记录）");
     }
-    if (record.mismatches !== undefined && record.mismatches.length > 0) {
+    // v6：题名的语言维度单独成行（统一文案）；其余字段差异照常列出
+    const titleLanguage = titleLanguageNote(record);
+    if (titleLanguage !== undefined) {
+      lines.push(`- 题名语言：${titleLanguage}`);
+    }
+    const fieldMismatches = (record.mismatches ?? []).filter((m) => m.kind !== "cross_language_unconfirmed");
+    if (fieldMismatches.length > 0) {
       lines.push(
-        `- 字段差异：${record.mismatches.map((m) => `${m.field}：文中 ${m.expected ?? "?"}，权威源 ${m.actual ?? "?"}`).join("；")}`,
+        `- 字段差异：${fieldMismatches.map((m) => `${m.field}：文中 ${m.expected ?? "?"}，权威源 ${m.actual ?? "?"}`).join("；")}`,
       );
     }
     if (record.attempts.length > 0) {

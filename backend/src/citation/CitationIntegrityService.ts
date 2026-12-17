@@ -587,6 +587,7 @@ export class CitationIntegrityService {
           ? { canonical: verdict.candidates[0] }
           : {}),
       ...(verdict.mismatches !== undefined ? { mismatches: verdict.mismatches } : {}),
+      ...(verdict.titleLanguage !== undefined ? { titleLanguage: verdict.titleLanguage } : {}),
       attempts: verdict.attempts.map((attempt) => ({
         provider: attempt.provider as CitationVerificationRecord["attempts"][number]["provider"],
         outcome:

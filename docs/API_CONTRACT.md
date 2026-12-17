@@ -179,6 +179,22 @@
 > 当前版本 claim 记录会被删除（派生缓存；旧版本记录保持原样、不读出）。Markdown 导出
 > 新增「对应关系未定」「资源出处引用」「部分支持」「支持」小节（此前后两者只有计数）。
 >
+> 2026-12-17 书目元数据核验 v6（双语题名：实体身份与题名字段分开）：Crossref 记录新增
+> `canonical.titleAliases[]`（`original-title` / `original-language-title`；与著录题名相同的
+> 不重复记），候选打分与「同一作品」判定认原文题名。`mismatches[]` 的题名差异新增可选
+> `kind: "cross_language_unconfirmed"`：DOI / arXiv id 已被记录携带、引用题名与记录题名
+> 一个含汉字一个不含、且权威源没有原文题名可比——差异保留但未经证实（状态仍是
+> METADATA_MISMATCH，不是已核验）；此时若条目作者未截断（没有「等 / et al.」）且人数
+> 不同，另记 `authors` 差异。记录新增可选 `titleLanguage { kind: bilingual_verified |
+> cross_language_unconfirmed; cited; canonical; aliases? }`：bilingual_verified = 记录的
+> 原文题名与引用题名一致（题名差异不成立，可以是 VERIFIED）。同语种写错、原文题名
+> 对不上、dataset 记录不能满足论文引用、DOI 抄错等既有判定不变；不做翻译、不猜测等价性。
+> `algorithmVersion` 升 v6（缓存记录自动重核验）。`GET …/citation-report` 与 Review 报告的
+> `semantic.gate` 新增 `titleLanguagePending`（只有题名语言差异的记录数；不计入
+> `mismatchCritical`，Gate 规则不变）。逐条状态文案、Markdown 导出与审稿上下文统一写
+> 「题名语言差异（待核验）」并说明「不构成引用错误、待人工核验」（此前写成
+> 「title 文中 X，权威源 Y」，审稿模型据此提意见）。
+>
 > M4.3 语义约定（前端依赖的事实）：**NOT_FOUND**（多源一致查无）≠ **PROVIDER_ERROR**
 > （检索暂时失败）≠ probable fabrication（≥3 源全一致零 error 才标记）；
 > 语义 verdict 固定（SUPPORTED / PARTIALLY_SUPPORTED / UNSUPPORTED /

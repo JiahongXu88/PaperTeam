@@ -23,6 +23,7 @@ import { BusinessError } from "../errors.js";
 import { containsTerm, sentenceAt } from "../review/claimAuditText.js";
 import type { PaperChunk } from "./types.js";
 import type { PaperStore } from "./PaperStore.js";
+import { titleLanguageNote } from "../citation/titleLanguage.js";
 
 /**
  * 各部分预算（字符）——超限截断 / 省略并在 ledger 中如实反映。
@@ -48,7 +49,9 @@ export interface CitationContextEntry {
   rawText: string;
   status?: string;
   /** 以下均为 additive：只用于在上下文里解释状态（字段差异 / 检索覆盖 / 失败原因），不改变核验语义 */
-  mismatches?: ReadonlyArray<{ field: string; expected?: string; actual?: string; note?: string }>;
+  mismatches?: ReadonlyArray<{ field: string; expected?: string; actual?: string; note?: string; kind?: string }>;
+  /** 题名的语言维度（v6；bilingual_verified 的 VERIFIED 条目也带，避免被当成题名不符） */
+  titleLanguage?: { kind: string; aliases?: string[] };
   lookupCoverage?: {
     outcome: string;
     notFoundProviders?: number;
@@ -478,7 +481,17 @@ const COVERAGE_OUTCOME_LABELS: Record<string, string> = {
 export function describeCitationEntry(entry: CitationContextEntry): string {
   const status = entry.status;
   let explanation = "";
-  if (entry.mismatches !== undefined && entry.mismatches.length > 0) {
+  // v6：题名语言差异不写成「title 文中 X，权威源 Y」的字段错误——真实全文审稿里，审稿模型
+  // 据此对语种不同的题名逐条提出「题名与数据库不一致」。统一文案见 citation/titleLanguage.ts。
+  const titleLanguage = titleLanguageNote(entry);
+  const fieldMismatches = (entry.mismatches ?? []).filter((m) => m.kind !== "cross_language_unconfirmed");
+  if (titleLanguage !== undefined) {
+    explanation = `：${titleLanguage}${
+      fieldMismatches.length > 0
+        ? `；另有字段差异：${fieldMismatches.map((m) => `${m.field} 文中 ${m.expected ?? "?"}，权威源 ${m.actual ?? "?"}`).join("；")}`
+        : ""
+    }`;
+  } else if (entry.mismatches !== undefined && entry.mismatches.length > 0) {
     explanation = `：${entry.mismatches.map((m) => `${m.field} 文中 ${m.expected ?? "?"}，权威源 ${m.actual ?? "?"}`).join("；")}`;
   } else if (status === "NOT_FOUND") {
     const coverage = entry.lookupCoverage;
@@ -508,7 +521,7 @@ export function describeCitationEntry(entry: CitationContextEntry): string {
 }
 
 const CITATION_PREAMBLE =
-  "（状态来自书目元数据核验，不等于语义正确性；NOT_FOUND = 检索完成且无匹配，PROVIDER_ERROR / 检索不完整 ≠ 未找到；年份 / 作者 / 期刊名差异不等于文献错误，按「局部无法验证」提出，不要断言）";
+  "（状态来自书目元数据核验，不等于语义正确性；NOT_FOUND = 检索完成且无匹配，PROVIDER_ERROR / 检索不完整 ≠ 未找到；年份 / 作者 / 期刊名差异不等于文献错误，按「局部无法验证」提出，不要断言；「题名语言差异（待核验）」不是引用错误，不要据此提意见）";
 
 // ---- 组装 ----
 

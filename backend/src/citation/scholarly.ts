@@ -23,6 +23,7 @@ import type {
   CitationFieldMismatch,
   ReferenceKind,
   ScholarlyProvider as ScholarlyProviderName,
+  TitleLanguageFinding,
 } from "./integrity.js";
 import { compareFieldsDetailed, identityRelation, sameWork, scoreCandidate, typeConsistent } from "./candidateScoring.js";
 import { TITLE_STRONG_THRESHOLD } from "./candidateScoring.js";
@@ -72,8 +73,8 @@ export interface RejectedCandidate {
 }
 
 export type LookupOutcome =
-  | { kind: "match"; record: CanonicalPaperRecord; notes?: string[] }
-  | { kind: "mismatch"; record: CanonicalPaperRecord; mismatches: CitationFieldMismatch[]; notes?: string[] }
+  | { kind: "match"; record: CanonicalPaperRecord; notes?: string[]; titleLanguage?: TitleLanguageFinding }
+  | { kind: "mismatch"; record: CanonicalPaperRecord; mismatches: CitationFieldMismatch[]; notes?: string[]; titleLanguage?: TitleLanguageFinding }
   | { kind: "ambiguous"; candidates: CanonicalPaperRecord[] }
   | { kind: "not_found"; rejected?: RejectedCandidate[] }
   | { kind: "error"; note: string; errorKind?: LookupErrorKind; retryAfterMs?: number };
@@ -303,11 +304,15 @@ function crossrefToRecord(item: Record<string, unknown>, now: string): Canonical
     typeof item["subtype"] === "string" ? (item["subtype"] as string) : undefined,
   );
   const arxivId = arxivIdOf(doi);
+  // v6：原文题名（original-title / original-language-title）——著录题名是译名时，
+  // 条目所写的原文题名靠它对照（与著录题名相同的不重复记）
+  const titleAliases = crossrefTitleAliases(item, title);
   return record(
     {
       provider: "crossref",
       recordId: typeof item["DOI"] === "string" ? (item["DOI"] as string).toLowerCase() : "",
       ...(title !== undefined && title !== "" ? { title } : {}),
+      ...(titleAliases !== undefined ? { titleAliases } : {}),
       ...(authors !== undefined && authors.length > 0 ? { authors } : {}),
       ...(year !== undefined ? { year } : {}),
       ...(onlineYear !== undefined && onlineYear !== year ? { onlineYear } : {}),
@@ -323,6 +328,29 @@ function crossrefToRecord(item: Record<string, unknown>, now: string): Canonical
     },
     now,
   );
+}
+
+/**
+ * Crossref 的原文题名：original-title（字符串数组）与 original-language-title（字符串）。
+ * 去空、去重；与著录题名一致的不算原文题名（有的提交把同一题名两个都填）。
+ */
+function crossrefTitleAliases(item: Record<string, unknown>, title: string | undefined): string[] | undefined {
+  const raw: unknown[] = [
+    ...(Array.isArray(item["original-title"]) ? item["original-title"] : []),
+    item["original-language-title"],
+  ];
+  const aliases: string[] = [];
+  for (const value of raw) {
+    if (typeof value !== "string") {
+      continue;
+    }
+    const alias = value.trim();
+    if (alias === "" || aliases.includes(alias) || titleSimilarity(alias, title ?? "") >= TITLE_STRONG_THRESHOLD) {
+      continue;
+    }
+    aliases.push(alias);
+  }
+  return aliases.length > 0 ? aliases : undefined;
 }
 
 function firstString(value: unknown): string | undefined {
@@ -723,11 +751,12 @@ function notesFor(notes: Map<CanonicalPaperRecord, string>, candidate: Canonical
 }
 
 function verdictFor(query: ScholarlyQuery, chosen: CanonicalPaperRecord, extraNotes: string[] = []): LookupOutcome {
-  const { mismatches, notes } = compareFieldsDetailed(query, chosen);
+  const { mismatches, notes, titleLanguage } = compareFieldsDetailed(query, chosen);
   const allNotes = [...notes, ...extraNotes];
+  const language = titleLanguage !== undefined ? { titleLanguage } : {};
   return mismatches.length > 0
-    ? { kind: "mismatch", record: chosen, mismatches, ...(allNotes.length > 0 ? { notes: allNotes } : {}) }
-    : { kind: "match", record: chosen, ...(allNotes.length > 0 ? { notes: allNotes } : {}) };
+    ? { kind: "mismatch", record: chosen, mismatches, ...(allNotes.length > 0 ? { notes: allNotes } : {}), ...language }
+    : { kind: "match", record: chosen, ...(allNotes.length > 0 ? { notes: allNotes } : {}), ...language };
 }
 
 // ---- Query plan ----
@@ -829,8 +858,10 @@ export function stepAppliesTo(
  *   v5：身份先行——query plan 的 arXiv id 步骤先于标题；候选身份 / 类型闸门；记录类型；
  *       版本感知年份比较（onlineYear / 预印本↔正式发表）；检索覆盖 lookupCoverage；
  *       查询不充分 / 显式标识未确认不判 NOT_FOUND
+ *   v6：题名的语言维度——Crossref 原文题名进记录别名（候选打分认原文题名）；DOI / arXiv id
+ *       命中且题名语种不同时按原文题名核验，没有原文题名标「题名语言差异（待核验）」
  */
-export const METADATA_VERIFICATION_VERSION = `v5.n${REFERENCE_NORMALIZATION_VERSION}`;
+export const METADATA_VERIFICATION_VERSION = `v6.n${REFERENCE_NORMALIZATION_VERSION}`;
 
 // ---- Resolver（编排 + 缓存 + 语义裁决）----
 
@@ -865,6 +896,7 @@ export interface ResolverVerdict {
   outcome: "match" | "mismatch" | "ambiguous" | "not_found" | "unresolved";
   canonical?: CanonicalPaperRecord;
   mismatches?: CitationFieldMismatch[];
+  titleLanguage?: TitleLanguageFinding;
   candidates?: CanonicalPaperRecord[];
   attempts: Array<{ provider: string; outcome: string; note?: string; errorKind?: LookupErrorKind; retryAfterMs?: number }>;
   cacheHits: number;
@@ -1016,7 +1048,8 @@ export class ScholarlyResolver {
         case "match":
         case "mismatch": {
           // variant 命中后按原始字段重新比对（variant 标题只服务检索）
-          const { mismatches } = compareFieldsDetailed(query, outcome.record);
+          const { mismatches, titleLanguage } = compareFieldsDetailed(query, outcome.record);
+          const language = titleLanguage !== undefined ? { titleLanguage } : {};
           const note =
             outcome.notes !== undefined && outcome.notes.length > 0
               ? `${run.note}；${outcome.notes.join("；")}`
@@ -1049,6 +1082,7 @@ export class ScholarlyResolver {
             outcome: mismatches.length > 0 ? "mismatch" : "match",
             canonical: outcome.record,
             ...(mismatches.length > 0 ? { mismatches } : {}),
+            ...language,
             attempts,
             cacheHits: this.telemetry.cacheHits,
           });

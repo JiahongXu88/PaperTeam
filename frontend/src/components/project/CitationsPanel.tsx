@@ -5,8 +5,10 @@ import {
   METADATA_STATUS_STYLES,
   REFERENCE_KIND_LABELS,
   SEMANTIC_VERDICT_STYLES,
+  isTitleLanguagePendingOnly,
   metadataStatusText,
   statusStyleOf,
+  titleLanguageNote,
 } from "../common/status.js";
 import {
   SEMANTIC_VERIFY_LIMIT,
@@ -211,6 +213,8 @@ export function CitationsPanel({ projectId }: { projectId: string }) {
     return true;
   });
   const flaggedCount = references.filter((reference) => isFlagged(recordsById.get(reference.referenceId))).length;
+  // 题名语言差异（待核验）的记录仍是 METADATA_MISMATCH：账目按状态对平，这里只说明其中有多少条未经证实
+  const pendingTitleLanguage = [...recordsById.values()].filter((record) => record.status === "METADATA_MISMATCH" && isTitleLanguagePendingOnly(record)).length;
 
   return (
     <div className="citations-panel">
@@ -260,6 +264,11 @@ export function CitationsPanel({ projectId }: { projectId: string }) {
             )}
           </div>
           {report !== undefined && checkedTotal > 0 ? <LedgerBar segments={[...checkedSegments, { tone: "neutral", count: unchecked }]} /> : null}
+          {pendingTitleLanguage > 0 ? (
+            <p className="integrity-explain">
+              「元数据不一致」里其中题名语言差异（待核验）{pendingTitleLanguage} 条：题名语种不同且权威源没有原文题名可比，差异未经证实，需人工核验，不等于引用错误。
+            </p>
+          ) : null}
           {verifyMeta.isError ? (
             <p className="form-error" role="alert">
               真实性核验失败：{formatApiError(verifyMeta.error)}
@@ -446,9 +455,15 @@ function ReferenceRow({ reference, record }: { reference: ReferenceView; record?
           <span className="ref-doi muted">来源 {record.canonical.provider}</span>
         ) : null}
         {record?.probableFabrication === true ? <span className="ref-flag ref-flag-danger">多个学术库一致查无此文（疑似捏造，需人工确认）</span> : null}
-        {record?.mismatches !== undefined && record.mismatches.length > 0 ? (
+        {record !== undefined && titleLanguageNote(record) !== undefined ? (
+          <span className={isTitleLanguagePendingOnly(record) ? "ref-flag ref-flag-warn" : "ref-coverage muted"}>{titleLanguageNote(record)}</span>
+        ) : null}
+        {record?.mismatches !== undefined && record.mismatches.some((m) => m.kind !== "cross_language_unconfirmed") ? (
           <span className="ref-flag ref-flag-warn">
-            差异：{record.mismatches.map((m) => `${m.field}：文中 ${m.expected ?? "?"}，库中 ${m.actual ?? "?"}${m.note !== undefined ? `（${m.note}）` : ""}`).join("；")}
+            差异：{record.mismatches
+              .filter((m) => m.kind !== "cross_language_unconfirmed")
+              .map((m) => `${m.field}：文中 ${m.expected ?? "?"}，库中 ${m.actual ?? "?"}${m.note !== undefined ? `（${m.note}）` : ""}`)
+              .join("；")}
           </span>
         ) : null}
         {record?.lookupCoverage !== undefined ? (

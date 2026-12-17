@@ -51,7 +51,43 @@ export const METADATA_STATUS_STYLES: Record<string, StatusStyle> = {
  * 旧记录（无 lookupCoverage）保持原标签。前端只消费后端结论，不对任何文献做特判。
  * 与后端 ReviewReportExporter 的 citationStatusLabel 保持一致。
  */
-export function metadataStatusText(record: { status: string; lookupCoverage?: { outcome?: string } }): string {
+/** 题名语言维度在记录上的最小视图（与后端 citation/titleLanguage.ts 同一判断、同一文案） */
+interface TitleLanguageRecordView {
+  mismatches?: ReadonlyArray<{ field?: string; expected?: string; kind?: string }>;
+  titleLanguage?: { kind: string };
+}
+
+/** 记录的差异是否「只有题名语言差异（待核验）」；旧记录（差异项没有 kind）恒为 false */
+export function isTitleLanguagePendingOnly(record: TitleLanguageRecordView): boolean {
+  const mismatches = record.mismatches ?? [];
+  return mismatches.length > 0 && mismatches.every((mismatch) => mismatch.kind === "cross_language_unconfirmed");
+}
+
+/**
+ * 题名语言维度的说明文案（与后端 Markdown 报告 / 审稿上下文同文）：
+ *   待核验：语种不同且权威源没有原文题名——不是已核验，也不构成引用错误；
+ *   已按原文题名核验：语种不同，但权威源的原文题名与引用题名一致。
+ * 与题名语言无关的记录 → undefined。
+ */
+export function titleLanguageNote(record: TitleLanguageRecordView): string | undefined {
+  const pending = record.mismatches?.find((mismatch) => mismatch.kind === "cross_language_unconfirmed");
+  if (pending !== undefined) {
+    const cited = /\p{Script=Han}/u.test(pending.expected ?? "") ? "中文" : "外文";
+    return `题名语言差异（待核验）：文中为${cited}题名，权威源记录为${cited === "中文" ? "外文" : "中文"}题名，未给出原文题名，无法确认两者等价；待人工核验，不构成引用错误`;
+  }
+  if (record.titleLanguage?.kind === "bilingual_verified") {
+    return "题名语种不同，按权威源给出的原文题名核验一致";
+  }
+  return undefined;
+}
+
+export function metadataStatusText(
+  record: { status: string; lookupCoverage?: { outcome?: string }; mismatches?: ReadonlyArray<{ kind?: string }> },
+): string {
+  // 差异只有题名语言差异（语种不同且无原文题名可比）→ 不写成「元数据不一致」
+  if (record.status === "METADATA_MISMATCH" && isTitleLanguagePendingOnly(record)) {
+    return "题名语言差异（待核验）";
+  }
   const base = METADATA_STATUS_STYLES[record.status]?.label ?? record.status;
   const outcome = record.lookupCoverage?.outcome;
   if (outcome === undefined) {

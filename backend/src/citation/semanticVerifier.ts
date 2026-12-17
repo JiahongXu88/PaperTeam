@@ -50,6 +50,7 @@ import {
   type ReferenceEntry,
 } from "./integrity.js";
 import type { CitationSemanticMode } from "./semanticMode.js";
+import { isTitleLanguagePendingOnly } from "./titleLanguage.js";
 import {
   calloutRawText,
   type SentenceCalloutGroup,
@@ -426,6 +427,8 @@ export interface SemanticSummary {
     unsupportedCritical: number;
     mismatchCritical: number;
     insufficientEvidence: number;
+    /** 只有题名语言差异（待核验）的 METADATA_MISMATCH 记录数（v6；不计入 mismatchCritical，不参与 Gate 规则） */
+    titleLanguagePending: number;
   };
 }
 
@@ -451,14 +454,18 @@ export function summarizeSemantic(
   const notFound = new Set(
     metadataRecords.filter((record) => record.status === "NOT_FOUND").map((r) => r.referenceId),
   );
+  // v6：只有题名语言差异（语种不同且无原文题名可比）的记录不算严重字段差异——它仍是
+  // METADATA_MISMATCH（未核验），单列为 titleLanguagePending；带年份 / DOI / 作者人数差异的照常计入
+  const titleOrDoiMismatched = metadataRecords.filter(
+    (record) =>
+      record.status === "METADATA_MISMATCH" &&
+      (record.mismatches?.some((m) => m.field === "title" || m.field === "doi") ?? false),
+  );
   const mismatchCritical = new Set(
-    metadataRecords
-      .filter(
-        (record) =>
-          record.status === "METADATA_MISMATCH" &&
-          (record.mismatches?.some((m) => m.field === "title" || m.field === "doi") ?? false),
-      )
-      .map((r) => r.referenceId),
+    titleOrDoiMismatched.filter((record) => !isTitleLanguagePendingOnly(record)).map((r) => r.referenceId),
+  );
+  const titleLanguagePending = new Set(
+    titleOrDoiMismatched.filter((record) => isTitleLanguagePendingOnly(record)).map((r) => r.referenceId),
   );
   let skipped = 0;
   let failed = 0;
@@ -523,6 +530,7 @@ export function summarizeSemantic(
       unsupportedCritical,
       mismatchCritical: mismatchCritical.size,
       insufficientEvidence: insufficient,
+      titleLanguagePending: titleLanguagePending.size,
     },
   };
 }

@@ -13,6 +13,7 @@
  */
 
 import type { FindingSeverity } from "../review/finding.js";
+import type { TitleScript } from "./titleLanguage.js";
 
 // ---- Reference / Callout（从最终 PDF 提取） ----
 
@@ -155,6 +156,8 @@ export interface CanonicalPaperRecord {
   doi?: string;
   arxivId?: string;
   url?: string;
+  /** 权威源给出的原文题名（Crossref original-title / original-language-title）；v6 起增量字段 */
+  titleAliases?: string[];
   /** 摘要（semantic verification 的主要证据来源）；software = 仓库描述 */
   abstract?: string;
   /** provider = github 时的软件权威来源信息 */
@@ -196,6 +199,26 @@ export interface CitationFieldMismatch {
   /** canonical 实际 */
   actual?: string;
   note?: string;
+  /**
+   * 差异的性质（v6 起增量字段）：cross_language_unconfirmed = 题名语种不同且权威源没有
+   * 原文题名可比——差异保留但未经证实，不是已确认的字段错误。缺省 = 已确认的字段差异。
+   */
+  kind?: "cross_language_unconfirmed";
+}
+
+/**
+ * 题名的语言维度（v6）：书目的实体身份（DOI / arXiv id 命中）与题名字段是否一致分开。
+ *   bilingual_verified         引用题名与权威源著录题名语种不同，但权威源给出的原文题名
+ *                              （Crossref original-title 等）与引用题名一致 → 等价证据成立
+ *   cross_language_unconfirmed 语种不同且没有等价证据 → 题名差异保留，待人工核验
+ */
+export interface TitleLanguageFinding {
+  kind: "bilingual_verified" | "cross_language_unconfirmed";
+  /** 引用题名 / 权威源题名是否含汉字（han / non_han / none，见 titleLanguage.ts） */
+  cited: TitleScript;
+  canonical: TitleScript;
+  /** 参与比对并一致的原文题名 */
+  aliases?: string[];
 }
 
 export interface CitationVerificationRecord {
@@ -210,6 +233,8 @@ export interface CitationVerificationRecord {
   probableFabrication: boolean;
   canonical?: CanonicalPaperRecord;
   mismatches?: CitationFieldMismatch[];
+  /** 题名的语言维度（v6 起增量字段；与 mismatches[].kind 同源，VERIFIED 的记录也可带） */
+  titleLanguage?: TitleLanguageFinding;
   attempts: ProviderAttempt[];
   checkedAt: string;
   /** 输入指纹 = ReferenceEntry.fingerprint（复用判据） */

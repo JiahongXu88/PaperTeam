@@ -113,7 +113,13 @@ export interface MetadataRecordView {
     url?: string;
     software?: SoftwareSourceView;
   };
-  mismatches?: Array<{ field: string; expected?: string; actual?: string; note?: string }>;
+  /**
+   * 字段差异。kind = cross_language_unconfirmed（v6）：题名语种不同且权威源没有原文题名
+   * 可比——差异保留但未经证实，不是已确认的字段错误。
+   */
+  mismatches?: Array<{ field: string; expected?: string; actual?: string; note?: string; kind?: "cross_language_unconfirmed" }>;
+  /** 题名的语言维度（v6）：DOI 命中但题名语种不同——按原文题名核验一致，或语言差异（待核验） */
+  titleLanguage?: { kind: "bilingual_verified" | "cross_language_unconfirmed"; cited?: string; canonical?: string; aliases?: string[] };
   /** 各学术库查询结果（核验详情用；note 是后端诊断信息，不在 UI 展示） */
   attempts?: Array<{ provider: string; outcome: string; note?: string }>;
   /** 检索覆盖（v5 记录）：「无匹配 / 未核验」的结论建立在哪些来源的回答上；旧记录没有 */
@@ -227,6 +233,8 @@ export interface IntegrityReportView {
       unsupportedCritical: number;
       mismatchCritical: number;
       insufficientEvidence: number;
+      /** 只有题名语言差异（待核验）的记录数（v6 起；不计入 mismatchCritical；旧报告没有） */
+      titleLanguagePending?: number;
     };
   };
 }

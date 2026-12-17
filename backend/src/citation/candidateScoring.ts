@@ -13,12 +13,18 @@
  * 身份先于相似（v5）：查询带显式标识（DOI / arXiv id）时，候选是否携带同一标识是
  * 身份问题，标题相似度不能覆盖它（见 identityRelation）；学术库的 dataset 记录不能
  * satisfy 论文引用（见 typeConsistent）。
+ *
+ * 题名的语言维度（v6）：实体身份与题名字段核验分开。DOI / arXiv id 命中的记录，题名与
+ * 条目语种不同（含汉字 ↔ 不含汉字）时——权威源给出的原文题名（titleAliases）与条目
+ * 题名一致则等价证据成立；没有原文题名则保留题名差异并标为「语言差异（待核验）」，
+ * 既不算已核验，也不升级成严重字段错误（见 compareTitle）。不做翻译、不猜测等价性。
  */
 
-import type { CanonicalPaperRecord, CitationFieldMismatch } from "./integrity.js";
+import type { CanonicalPaperRecord, CitationFieldMismatch, TitleLanguageFinding } from "./integrity.js";
 import { arxivIdFromDoi } from "../sources/identity.js";
 import type { ScholarlyQuery } from "./scholarly.js";
 import { compactTitle, titleSimilarity } from "./referenceText.js";
+import { authorListTruncated, isCrossLanguage, titleScript } from "./titleLanguage.js";
 
 export const TITLE_STRONG_THRESHOLD = 0.92;
 export const TITLE_MEDIUM_THRESHOLD = 0.8;
@@ -53,8 +59,8 @@ export function scoreCandidate(query: ScholarlyQuery, candidate: CanonicalPaperR
   // v5：显式标识被携带的任何形态（DOI 相等 / arXiv id 相等 / arXiv id ↔ arXiv DOI
   // 交叉成立）都是身份精确命中——DOI-only 的 arXiv DOI 查询由 arXiv 记录按 id 回答
   const identityCarried = identityRelation(query, candidate) === "carried";
-  const similarity =
-    query.title !== undefined && candidate.title !== undefined ? titleSimilarity(query.title, candidate.title) : 0;
+  // 题名相似度取「著录题名」与「原文题名」里最高的一个（v6：原文题名是权威源自己给出的等价形态）
+  const similarity = bestTitleSimilarity(query.title, candidate);
   const firstAuthorMatch =
     query.authors !== undefined && query.authors.length > 0 && candidate.authors !== undefined && candidate.authors.length > 0
       ? surnamesShare(query.authors[0]!, candidate.authors[0]!)
@@ -95,8 +101,14 @@ export function sameWork(a: CanonicalPaperRecord, b: CanonicalPaperRecord): bool
   if (a.doi !== undefined && b.doi !== undefined && a.doi.toLowerCase() === b.doi.toLowerCase()) {
     return true;
   }
-  if (a.title === undefined || b.title === undefined || compactTitle(a.title) !== compactTitle(b.title)) {
+  // 题名形态 = 著录题名 + 原文题名（v6）；任一形态紧凑相等即同一题名
+  if (!titleForms(a).some((left) => titleForms(b).some((right) => compactTitle(left) === compactTitle(right)))) {
     return false;
+  }
+  // v6：两条记录互为对方的原文题名（一条著录译名、一条著录原名）——作者往往分属不同
+  // 文字系统，无法按姓氏比对；权威源自己对题名的互认已是同一作品的充分证据
+  if (matchingTitleAlias(a.title, b.titleAliases) !== undefined || matchingTitleAlias(b.title, a.titleAliases) !== undefined) {
+    return true;
   }
   if (a.authors?.[0] !== undefined && b.authors?.[0] !== undefined) {
     return surnamesShare(a.authors[0], b.authors[0]);
@@ -104,6 +116,34 @@ export function sameWork(a: CanonicalPaperRecord, b: CanonicalPaperRecord): bool
   // 一方无作者信息：标题完全相同且年份不冲突（±1；预印本 ↔ 正式发表按版本对容忍）视为同一作品
   const tolerance = isPreprintRecord(a) !== isPreprintRecord(b) ? PREPRINT_PAIR_YEAR_TOLERANCE : YEAR_TOLERANCE;
   return a.year === undefined || b.year === undefined || Math.abs(a.year - b.year) <= tolerance;
+}
+
+/** 记录的题名形态（著录题名 + 原文题名；空串剔除） */
+function titleForms(record: CanonicalPaperRecord): string[] {
+  return [record.title ?? "", ...(record.titleAliases ?? [])].filter((title) => title.trim() !== "");
+}
+
+/** 记录给出的原文题名里与给定题名一致的那个（相似度 ≥ 强阈值）；没有 → undefined */
+export function matchingTitleAlias(title: string | undefined, aliases: string[] | undefined): string | undefined {
+  if (title === undefined || aliases === undefined) {
+    return undefined;
+  }
+  return aliases.find(
+    (alias) => typeof alias === "string" && alias.trim() !== "" && titleSimilarity(title, alias) >= TITLE_STRONG_THRESHOLD,
+  );
+}
+
+function bestTitleSimilarity(title: string | undefined, candidate: CanonicalPaperRecord): number {
+  if (title === undefined) {
+    return 0;
+  }
+  let best = candidate.title !== undefined ? titleSimilarity(title, candidate.title) : 0;
+  for (const alias of candidate.titleAliases ?? []) {
+    if (typeof alias === "string" && alias.trim() !== "") {
+      best = Math.max(best, titleSimilarity(title, alias));
+    }
+  }
+  return best;
 }
 
 export function isPreprintDoi(doi: string): boolean {
@@ -216,10 +256,13 @@ export interface FieldComparison {
   mismatches: CitationFieldMismatch[];
   /** 不构成 mismatch 但值得说明的事实（版本对年份容忍 / online-first 年份 / 未核对的标识） */
   notes: string[];
+  /** 题名的语言维度（v6）：只在引用题名与记录题名语种不同、且实体身份已被标识确认时出现 */
+  titleLanguage?: TitleLanguageFinding;
 }
 
 /**
- * 字段比对（DOI 路径 / 已接受候选）：标题按相似度；年份只在没有任何合理年份关系
+ * 字段比对（DOI 路径 / 已接受候选）：标题按相似度（语种不同时按原文题名 / 语言差异处理，
+ * 见 compareTitle）；年份只在没有任何合理年份关系
  * 成立时才记 mismatch——条目的出版年 / 在线发表年 / 显式可接受年份，对记录的
  * 出版年 / 在线发表年，任一对在容忍范围内即可；预印本 ↔ 正式发表版本对容忍更大
  * 的年份差并给出说明，而不是硬判。
@@ -227,13 +270,9 @@ export interface FieldComparison {
 export function compareFieldsDetailed(query: ScholarlyQuery, canonical: CanonicalPaperRecord): FieldComparison {
   const mismatches: CitationFieldMismatch[] = [];
   const notes: string[] = [];
-  if (
-    query.title !== undefined &&
-    canonical.title !== undefined &&
-    titleSimilarity(query.title, canonical.title) < TITLE_STRONG_THRESHOLD
-  ) {
-    mismatches.push({ field: "title", expected: query.title, actual: canonical.title });
-  }
+  const title = compareTitle(query, canonical);
+  mismatches.push(...title.mismatches);
+  notes.push(...title.notes);
   if (query.year !== undefined && canonical.year !== undefined) {
     const acceptable = acceptableYears(query);
     const recordYears = [canonical.year, canonical.onlineYear].filter(
@@ -275,7 +314,91 @@ export function compareFieldsDetailed(query: ScholarlyQuery, canonical: Canonica
   ) {
     mismatches.push({ field: "arxivId", expected: query.arxivId, actual: canonical.arxivId });
   }
-  return { mismatches, notes };
+  return {
+    mismatches,
+    notes,
+    ...(title.titleLanguage !== undefined ? { titleLanguage: title.titleLanguage } : {}),
+  };
+}
+
+/**
+ * 题名比对（v6）。题名与著录题名对不上时：
+ *   1. 权威源给出的原文题名与引用题名一致 → 等价证据成立，不记差异；两者语种不同时记
+ *      bilingual_verified；
+ *   2. 语种不同（含汉字 ↔ 不含汉字）、实体身份已由 DOI / arXiv id 确认、但权威源没有
+ *      原文题名 → 没有等价证据：题名差异保留，标为「语言差异（待核验）」。此时作者无法
+ *      按姓名比对，只比人数——条目作者未截断（没有「等 / et al.」）且人数不同 → 记 authors
+ *      差异（同一 DOI 但作者实质冲突不被吞掉）；
+ *   3. 其余情形（同语种写错、原文题名对不上、标识未被携带、dataset 记录不能满足论文引用）
+ *      → 一律是实质的题名差异，行为不变。
+ */
+function compareTitle(
+  query: ScholarlyQuery,
+  canonical: CanonicalPaperRecord,
+): { mismatches: CitationFieldMismatch[]; notes: string[]; titleLanguage?: TitleLanguageFinding } {
+  if (query.title === undefined || canonical.title === undefined) {
+    return { mismatches: [], notes: [] };
+  }
+  if (titleSimilarity(query.title, canonical.title) >= TITLE_STRONG_THRESHOLD) {
+    return { mismatches: [], notes: [] };
+  }
+  const crossLanguage = isCrossLanguage(query.title, canonical.title);
+  const consistent = typeConsistent(query, canonical);
+  const aliases = (canonical.titleAliases ?? []).filter((alias) => alias.trim() !== "");
+  const alias = consistent ? matchingTitleAlias(query.title, aliases) : undefined;
+  if (alias !== undefined) {
+    return crossLanguage
+      ? {
+          mismatches: [],
+          notes: [`题名语种不同；权威源的原文题名与引用题名一致（${alias}）`],
+          titleLanguage: {
+            kind: "bilingual_verified",
+            cited: titleScript(query.title),
+            canonical: titleScript(canonical.title),
+            aliases: [alias],
+          },
+        }
+      : { mismatches: [], notes: [`引用题名与权威源的原文题名一致（${alias}）`] };
+  }
+  if (crossLanguage && consistent && identityRelation(query, canonical) === "carried" && aliases.length === 0) {
+    const cited = query.title;
+    const citedAuthors = (query.authors ?? []).filter((author) => author.trim() !== "");
+    const canonicalAuthors = (canonical.authors ?? []).filter((author) => author.trim() !== "");
+    return {
+      mismatches: [
+        {
+          field: "title",
+          expected: cited,
+          actual: canonical.title,
+          kind: "cross_language_unconfirmed",
+          note: "题名语种不同，权威源未给出原文题名，无法确认两者等价（待人工核验，不构成引用错误）",
+        },
+        ...(citedAuthors.length > 0 &&
+        canonicalAuthors.length > 0 &&
+        citedAuthors.length !== canonicalAuthors.length &&
+        !authorListTruncated(citedAuthors)
+          ? [
+              {
+                field: "authors" as const,
+                expected: citedAuthors.join("，"),
+                actual: canonicalAuthors.join("，"),
+                note: `作者人数 文中 ${citedAuthors.length} 人，权威源 ${canonicalAuthors.length} 人（语种不同无法按姓名比对，仅比人数）`,
+              },
+            ]
+          : []),
+      ],
+      notes: [],
+      titleLanguage: { kind: "cross_language_unconfirmed", cited: titleScript(cited), canonical: titleScript(canonical.title) },
+    };
+  }
+  if (aliases.length > 0) {
+    // 原文题名存在但对不上：实质差异
+    return {
+      mismatches: [{ field: "title", expected: query.title, actual: canonical.title }],
+      notes: ["权威源给出的原文题名与引用题名不一致"],
+    };
+  }
+  return { mismatches: [{ field: "title", expected: query.title, actual: canonical.title }], notes: [] };
 }
 
 /** 字段比对（只要 mismatches；既有调用方兼容） */

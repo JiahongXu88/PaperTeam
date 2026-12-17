@@ -10306,6 +10306,9 @@ function reviewSectionsStage(services: WorkflowServices): StageSpec {
                     ...(record.mismatches !== undefined && record.mismatches.length > 0
                       ? { mismatches: record.mismatches.map((mismatch) => ({ ...mismatch })) }
                       : {}),
+                    ...(record.titleLanguage !== undefined
+                      ? { titleLanguage: { kind: record.titleLanguage.kind, ...(record.titleLanguage.aliases !== undefined ? { aliases: [...record.titleLanguage.aliases] } : {}) } }
+                      : {}),
                     ...(record.lookupCoverage !== undefined ? { lookupCoverage: { ...record.lookupCoverage } } : {}),
                     ...(record.error !== undefined ? { error: record.error } : {}),
                     ...(record.probableFabrication ? { probableFabrication: true } : {}),

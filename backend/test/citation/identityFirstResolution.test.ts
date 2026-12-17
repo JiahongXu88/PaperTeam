@@ -627,7 +627,7 @@ describe("compareFields：版本感知的年份比较", () => {
 });
 
 describe("算法版本", () => {
-  it("METADATA_VERIFICATION_VERSION 升到 v5（缓存记录全部重核验）", () => {
-    expect(METADATA_VERIFICATION_VERSION).toMatch(/^v5\.n\d+$/);
+  it("METADATA_VERIFICATION_VERSION 升到 v6（缓存记录全部重核验）", () => {
+    expect(METADATA_VERIFICATION_VERSION).toMatch(/^v6\.n\d+$/);
   });
 });

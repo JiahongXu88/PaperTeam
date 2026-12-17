@@ -182,7 +182,7 @@ describe("SoftwareReferenceResolver（fake fetch）", () => {
     expect(SOFTWARE_VERIFICATION_VERSION).toBeGreaterThan(0);
     // M9.7.4：v3 → v4（DOI-only arXiv 交叉验证 + arXiv DOI↔ID 比对）
     // Module D：v4 → v5（身份先行 query plan / 类型门禁 / 版本对年份 / 检索覆盖）
-    expect(METADATA_VERIFICATION_VERSION).toMatch(/^v5\./);
+    expect(METADATA_VERIFICATION_VERSION).toMatch(/^v6\./);
   });
 });
 
