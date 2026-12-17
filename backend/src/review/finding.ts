@@ -75,6 +75,17 @@ export interface FindingGrounding {
 export const FINDING_ARTIFACT_SUSPECT_REASONS = ["removed-header", "removed-footer", "duplicated-section-title"] as const;
 export type FindingArtifactSuspectReason = (typeof FINDING_ARTIFACT_SUSPECT_REASONS)[number];
 
+/**
+ * 「待视觉核查」的判定信号（additive；见 review/findingEpistemic.ts）：
+ * - layout-claim：意见断言排版 / 断行 / 缩进 / 换行 / 残留等版面缺陷；
+ * - math-linearized：所引文字是线性转写的公式（带解析器的上下标标记）；
+ * - parser-script-notation：把解析器的上下标标记 _{…} / ^{…} 当成论文里的 LaTeX 残留；
+ * - self-hedged：审稿方自己说只看到了抽取文字 / 图像本身看不到；
+ * - figure-appearance：对刻度 / 图例 / 线型等图形外观的判断。
+ */
+export const FINDING_VISUAL_CHECK_SIGNALS = ["layout-claim", "math-linearized", "parser-script-notation", "self-hedged", "figure-appearance"] as const;
+export type FindingVisualCheckSignal = (typeof FINDING_VISUAL_CHECK_SIGNALS)[number];
+
 function isOneOf<T extends string>(values: readonly T[], value: unknown): value is T {
   return typeof value === "string" && (values as readonly string[]).includes(value);
 }
@@ -128,6 +139,14 @@ export interface ReviewFinding {
   artifactSuspect?: boolean;
   artifactSuspectReason?: FindingArtifactSuspectReason;
   artifactSuspectDetail?: string;
+  /**
+   * 待视觉核查（additive 可选；见 review/findingEpistemic.ts）：这条意见的结论是对版式 / 公式 /
+   * 图表呈现效果的判断，依据只有 PDF 文本层——分章节审阅没有看渲染后的页面，结论未经确认。
+   * 只是标签：severity / category 原样保留，条目不删。
+   */
+  visualCheckPending?: boolean;
+  /** 判定依据（哪些确定性信号触发） */
+  visualCheckBasis?: FindingVisualCheckSignal[];
   /**
    * 同根因簇（additive 可选）：root 与成员都带 clusterId（cluster-<root findingId>）；
    * 成员另有 duplicateOf 指向簇内最早的一条，root 带 clusterSize。每条 finding 都保留。
@@ -330,6 +349,20 @@ function stripInvalidGroundingFields(record: Record<string, unknown>, finding: R
   }
   if (record["artifactSuspectDetail"] !== undefined && typeof record["artifactSuspectDetail"] !== "string") {
     invalid.push("artifactSuspectDetail");
+  }
+  // 待视觉核查标记：标记本身非法 → 连同依据一起丢弃（没有标记的依据没有意义）；
+  // 依据只有在标记为 true 且每个信号都是合法枚举时才保留
+  const visualBasis = record["visualCheckBasis"];
+  if (record["visualCheckPending"] !== undefined && typeof record["visualCheckPending"] !== "boolean") {
+    invalid.push("visualCheckPending", "visualCheckBasis");
+  } else if (
+    visualBasis !== undefined &&
+    (record["visualCheckPending"] !== true ||
+      !Array.isArray(visualBasis) ||
+      visualBasis.length === 0 ||
+      !visualBasis.every((signal) => isOneOf(FINDING_VISUAL_CHECK_SIGNALS, signal)))
+  ) {
+    invalid.push("visualCheckBasis");
   }
   for (const key of ["clusterId", "duplicateOf"]) {
     if (record[key] !== undefined && (typeof record[key] !== "string" || record[key] === "")) {

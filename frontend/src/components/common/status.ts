@@ -81,6 +81,26 @@ export function titleLanguageNote(record: TitleLanguageRecordView): string | und
   return undefined;
 }
 
+/**
+ * 「待视觉核查」的卡片标签（与后端 Markdown 报告 review/findingEpistemic.ts 同一口径）：
+ * 这条意见判断的是版式 / 公式 / 图表的呈现效果，依据只有 PDF 文本层——审稿没有看渲染后的页面，
+ * 结论未经确认。依据里的两种来源各自点明（解析器的上下标标记 / 公式的线性转写）。
+ * 没有标记的 finding → 空数组。
+ */
+export function visualCheckLabels(finding: { visualCheckPending?: boolean; visualCheckBasis?: readonly string[] }): string[] {
+  if (finding.visualCheckPending !== true) {
+    return [];
+  }
+  const labels = ["待视觉核查（未确认：依据只有 PDF 文本层，需对照页面目视核查）"];
+  const basis = finding.visualCheckBasis ?? [];
+  if (basis.includes("parser-script-notation")) {
+    labels.push("文本里的 ^{…} / _{…} 是解析器给上下标加的标记，不应直接当成论文里印着 LaTeX 源码");
+  } else if (basis.includes("math-linearized")) {
+    labels.push("公式在文本层是线性转写的，文本层里的错位不一定是论文的问题");
+  }
+  return labels;
+}
+
 export function metadataStatusText(
   record: { status: string; lookupCoverage?: { outcome?: string }; mismatches?: ReadonlyArray<{ kind?: string }> },
 ): string {

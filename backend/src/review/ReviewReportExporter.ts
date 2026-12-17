@@ -30,6 +30,7 @@ import {
   type ReviewTextCoverage,
 } from "../paper/reviewCoverage.js";
 import { severityRank, type ReviewFinding } from "./finding.js";
+import { visualCheckNote } from "./findingEpistemic.js";
 
 export const REVIEW_EXPORT_VERSION = 1;
 
@@ -547,8 +548,14 @@ export class ReviewReportExporter {
         if (standalone.length === 0 && clusters.length === 0) {
           continue;
         }
+        // 待视觉核查的条目（文本层审稿对版式 / 渲染的判断）：在段标题里点明条数，不与已确认的问题混在一起
+        const visualPendingHere =
+          standalone.filter((finding) => finding.visualCheckPending === true).length +
+          clusters.filter((cluster) => cluster.root.visualCheckPending === true).length;
         push(
-          `### ${SEVERITY_LABELS[severity] ?? severity}（${standalone.length + clusters.length} 条${clusters.length > 0 ? `，含 ${clusters.length} 组同根因` : ""}）`,
+          `### ${SEVERITY_LABELS[severity] ?? severity}（${standalone.length + clusters.length} 条${clusters.length > 0 ? `，含 ${clusters.length} 组同根因` : ""}${
+            visualPendingHere > 0 ? `，其中 ${visualPendingHere} 条待视觉核查` : ""
+          }）`,
           "",
         );
         const entries: Array<{ order: number; lines: string[] }> = [
@@ -635,6 +642,12 @@ export class ReviewReportExporter {
     }
     if (pending > 0) {
       unresolved.push(`- 待核验的论断-引用对：${pending} 条（超出本轮处理上限，再次运行 Review 可补齐）`);
+    }
+    const visualPending = findings.filter((finding) => finding.visualCheckPending === true).length;
+    if (visualPending > 0) {
+      unresolved.push(
+        `- 待视觉核查的版式 / 渲染类意见：${visualPending} 条（依据只有 PDF 文本层，未经确认；请对照 PDF 目视核查，不作为已确认的问题）`,
+      );
     }
     if ((report.review.failedSections ?? 0) > 0) {
       unresolved.push(`- 审阅失败的章节：${report.review.failedSections} 节（模型调用失败，重新 Review 可补齐）`);
@@ -756,7 +769,9 @@ export class ReviewReportExporter {
       ...this.describeFindingLines(cluster.root, sectionTitle),
       ...cluster.members.map((member) =>
         [
-          `    - 重复项 ${member.findingId}｜${SEVERITY_LABELS[member.severity] ?? member.severity}｜${findingLocationText(member, sectionTitle)}`,
+          `    - 重复项 ${member.findingId}｜${SEVERITY_LABELS[member.severity] ?? member.severity}｜${findingLocationText(member, sectionTitle)}${
+            member.visualCheckPending === true ? "｜待视觉核查" : ""
+          }`,
           `      问题：${esc(member.message)}`,
           ...(member.suggestion !== undefined ? [`      建议：${esc(member.suggestion)}`] : []),
         ].join("\n"),
@@ -1000,6 +1015,10 @@ function findingLabelLines(finding: ReviewFinding): string[] {
     lines.push(
       `  - 标签：疑似版面残留（${reason}${finding.artifactSuspectDetail !== undefined ? `：${esc(finding.artifactSuspectDetail)}` : ""}）——可能是解析产物里的页眉 / 页脚残留，需对照 PDF 复核，不一定是论文问题`,
     );
+  }
+  const visualNote = visualCheckNote(finding);
+  if (visualNote !== undefined) {
+    lines.push(`  - 标签：${visualNote}`);
   }
   return lines;
 }

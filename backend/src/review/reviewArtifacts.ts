@@ -20,6 +20,7 @@ import type { FactPreservationSummary } from "../quality/factPreservation.js";
 import type { CumulativeFactValidation } from "../quality/cumulativeFactPreservation.js";
 import type { ReviewSummary } from "./ReviewAggregator.js";
 import { reviewUnitFileName, type ReviewCoverageSummary, type ReviewUnitRecord } from "./coverageLedger.js";
+import { guardExistingReview } from "./findingEpistemic.js";
 import type { ClaimGroundingReport } from "./claimGrounding.js";
 import type { ClaimCheckLedger } from "../experiments/claimChecks.js";
 import type { ClaimResolutionReport } from "./claimResolution.js";
@@ -396,14 +397,15 @@ export class ReviewArtifactStore {
     return artifacts;
   }
 
-  /** 最新已有论文 Review 聚合报告（无则 null） */
+  /** 最新已有论文 Review 聚合报告（无则 null）；守卫上线前落盘的报告在读取时同样带上待视觉核查标签 */
   async latestExistingReview(projectId: string): Promise<Record<string, unknown> | null> {
     const rounds = await this.rounds(projectId, EXISTING_REVIEW_PATTERN);
     const latest = rounds[0];
     if (latest === undefined) {
       return null;
     }
-    return this.readJson<Record<string, unknown>>(projectId, this.existingReviewFileName(latest));
+    const report = await this.readJson<Record<string, unknown>>(projectId, this.existingReviewFileName(latest));
+    return report === null ? null : guardExistingReview(report);
   }
 
   /**
@@ -422,7 +424,7 @@ export class ReviewArtifactStore {
         this.existingReviewFileName(round),
       );
       if (report !== null && report["runId"] === runId) {
-        return { report, round };
+        return { report: guardExistingReview(report), round };
       }
     }
     return null;

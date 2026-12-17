@@ -260,6 +260,7 @@ import { FullPaperReviewService } from "../paper/FullPaperReviewService.js";
 import { groundFindings } from "../paper/findingGrounding.js";
 import { buildTextCoverage, capabilityBoundary, REVIEW_NOT_EVALUATED } from "../paper/reviewCoverage.js";
 import { buildPriorityView } from "../review/priorityView.js";
+import { assessFindings } from "../review/findingEpistemic.js";
 import { SectionReviewScheduler, type SectionReviewJob } from "../paper/SectionReviewScheduler.js";
 import { readFindings, type FindingCategory, type FindingSeverity } from "../review/finding.js";
 import { aggregateReviews, type AcademicScoreBasis, type ReviewSummary } from "../review/ReviewAggregator.js";
@@ -10525,7 +10526,9 @@ function reviewAggregateStage(services: WorkflowServices): StageSpec {
       // 同根因重复聚类——只加 additive 字段，不改原始 page / claimText，不删任何 finding
       const document = await services.paper.store.loadDocument(ctx.projectId);
       const grounded = groundFindings(findings, document, { withClusters: true });
-      findings = grounded.findings;
+      // 待视觉核查守卫（零模型）：只依据 PDF 文本层对版式 / 公式 / 图表呈现效果作出的判断打标签——
+      // 审稿没有看渲染后的页面，这类结论未经确认；只加字段，severity / category 不变，条目不删
+      findings = assessFindings(grounded.findings);
 
       // 正文覆盖清单：按字符记账（reviewed + skipped + failed = total），未审阅章节逐条列原因
       const textCoverage = buildTextCoverage({

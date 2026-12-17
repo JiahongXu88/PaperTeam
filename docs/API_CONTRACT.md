@@ -615,6 +615,20 @@
 > `keySections[] { sectionId, role, chars, truncated }`、`keySectionsOmitted[]`、
 > `reservedKeySections`、`reservedKeySectionsOmitted[]`、`referencedOmitted[]`；没有
 > 新增端点，Web / CLI 不展示这份台账（只在 run checkpoint 里）。
+>
+> 2026-12-17 待视觉核查（文本层审稿 × 视觉能力边界）：分章节审阅只看 PDF 文本层，
+> 公式 / 表格 / 算法在文本层是线性转写的。只依据文本层对版式 / 公式 / 图表呈现效果
+> 作出的判断，进入聚合报告时带 `visualCheckPending: true` 与 `visualCheckBasis[]`
+> （`layout-claim` / `math-linearized` / `parser-script-notation` / `self-hedged` /
+> `figure-appearance`；确定性词面 + 结构信号，零模型）。只是标签：`severity` /
+> `category` 原样保留，条目不删；证据在正文文字里的公式语义问题（两处定义不一致、
+> 记号不统一）不带；视觉类目与已确定性核验的 finding 不参与。`priorityView.items[]`
+> 同样带 `visualCheckPending`（另有 `evidenceGap`，模型填写才有），待视觉核查的条目
+> 排到同严重度里未标记的条目之后，新增 `visualPendingPoolCount`。Markdown 导出逐条加
+> 「标签：待视觉核查（未经确认）…」，严重度段标题写明其中条数，「未解决问题」列出
+> 总数；Web 报告卡片显示同样的标签。守卫上线前落盘的报告在读取时
+> （`GET …/paper-review`、`GET /api/runs/:runId/report`、`export.md`；CLI 导出同一
+> 端点）同样带上标签，磁盘文件不改写；旧报告没有这些字段 = 未标注。
 - **M11.1.4 `topic_survey`（Topic → Survey）**：M11.2 起终点从「冻结大纲」
   扩展为「综述论文 PDF」——前段研究链（M11.1.4）不变，大纲确认后接入
   **idea_to_paper 共享后段**（同 id 同语义）：`hitl.outline_confirm`

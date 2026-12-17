@@ -111,3 +111,45 @@ describe("M15.13 A3：retention 诚实分母字段（poolSize/seriousPool/metaPo
     expect(view.metaCount).toBeLessThanOrEqual(view.metaPoolCount);
   });
 });
+
+describe("待视觉核查的条目（文本层审稿对版式 / 渲染的判断，未经确认）", () => {
+  it("同严重度内排到未标记的条目之后，并带标记；池内计数如实登记；不改输入对象", () => {
+    const visual = finding({
+      findingId: "f-visual-001",
+      category: "consistency",
+      severity: "major",
+      message: "式(2)排版错乱：分子与分母被拆到两行。",
+      claimText: "r_{ij} = max(1, b_{ij})",
+    });
+    const plain = finding({ findingId: "f-visual-002", category: "style", severity: "major", message: "术语在首次出现时没有定义。" });
+    const view = buildPriorityView([visual, plain], 10);
+    expect(view.items.map((i) => i.findingId)).toEqual([plain.findingId, visual.findingId]);
+    expect(view.items[1]!.visualCheckPending).toBe(true);
+    expect(view.items[0]!.visualCheckPending).toBeUndefined();
+    expect(view.visualPendingPoolCount).toBe(1);
+    expect(visual.visualCheckPending).toBeUndefined();
+  });
+
+  it("只在同严重度内让位：高严重度的待视觉核查条目仍排在低严重度条目前，不丢条目", () => {
+    const visualMajor = finding({ findingId: "f-visual-001", category: "style", severity: "major", message: "算法 1 的行号与正文粘连。" });
+    const plainMinor = finding({ findingId: "f-visual-002", category: "academic", severity: "minor", message: "缺少消融实验。" });
+    const view = buildPriorityView([visualMajor, plainMinor], 10);
+    expect(view.items.map((i) => i.findingId)).toEqual([visualMajor.findingId, plainMinor.findingId]);
+    expect(view.items[0]!.visualCheckPending).toBe(true);
+    expect(view.poolSize).toBe(2);
+  });
+
+  it("证据缺口说明随优先视图条目透出（原有字段；未填写的条目不加）", () => {
+    const gap = finding({
+      findingId: "f-gap-001",
+      category: "academic",
+      severity: "major",
+      message: "摘要声称的适用范围超出实验覆盖。",
+      evidenceGap: "缺少低召回场景下的对照实验",
+    });
+    const plain = finding({ findingId: "f-gap-002", category: "style", severity: "minor", message: "术语没有定义。" });
+    const view = buildPriorityView([gap, plain], 10);
+    expect(view.items[0]!.evidenceGap).toBe("缺少低召回场景下的对照实验");
+    expect("evidenceGap" in view.items[1]!).toBe(false);
+  });
+});

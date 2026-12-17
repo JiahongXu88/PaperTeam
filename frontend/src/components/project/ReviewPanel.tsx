@@ -18,6 +18,7 @@ import {
   STYLE_POLICY_OPTIONS,
   stageLabel,
   statusStyleOf,
+  visualCheckLabels,
 } from "../common/status.js";
 import {
   isRunActive,
@@ -148,6 +149,8 @@ function findingLabels(finding: ReviewFindingView): string[] {
       labels.push(`模型自报第 ${grounding.reportedPage} 页，已按原文校正`);
     }
   }
+  // 待视觉核查：文本层审稿对版式 / 公式 / 图表呈现效果的判断，未经确认（只加标签，不改问题本身）
+  labels.push(...visualCheckLabels(finding));
   if (finding.artifactSuspect === true) {
     labels.push(`疑似版面残留（${ARTIFACT_REASON_LABELS[finding.artifactSuspectReason ?? ""] ?? "页眉 / 页脚"}残留，需对照 PDF 复核）`);
   }
@@ -874,7 +877,12 @@ function FindingCard({
   const labels = findingLabels(finding);
   const sectionTitle = sectionTitleOf(finding.sectionId);
   return (
-    <article className={`finding-card finding-${finding.severity}`} data-testid="finding-card" data-finding-id={finding.findingId}>
+    <article
+      className={`finding-card finding-${finding.severity}`}
+      data-testid="finding-card"
+      data-finding-id={finding.findingId}
+      {...(finding.visualCheckPending === true ? { "data-visual-check-pending": "true" } : {})}
+    >
       <span className={`finding-page${page.text === "—" ? " finding-page-empty" : ""}`} data-testid="finding-page" title={page.title}>
         {page.text}
       </span>

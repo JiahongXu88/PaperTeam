@@ -392,6 +392,10 @@ export interface ReviewFindingView {
   clusterId?: string;
   duplicateOf?: string;
   clusterSize?: number;
+  /** additive：待视觉核查——文本层审稿对版式 / 公式 / 图表呈现效果的判断，依据只有 PDF 文本层，未经确认 */
+  visualCheckPending?: boolean;
+  /** 判定依据（后端给出的确定性信号） */
+  visualCheckBasis?: string[];
 }
 
 /** 正文覆盖清单（按字符记账；Backend paper/reviewCoverage.ts） */
