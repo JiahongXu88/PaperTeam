@@ -25,7 +25,8 @@ import {
   normalizeReferenceText,
   titleQueryVariants,
 } from "../citation/referenceText.js";
-import type { PaperChunk, PaperDocument } from "./types.js";
+import type { PaperTextRole } from "./layoutTypes.js";
+import type { PaperChunk, PaperChunkUnit, PaperDocument } from "./types.js";
 
 /**
  * 提取算法版本（纳入 references stage 指纹）：条目切分 / 文本归一化 / 字段解析
@@ -37,8 +38,13 @@ import type { PaperChunk, PaperDocument } from "./types.js";
  * v5：逐条页码（chunk.units）；汉字间换行 / 软连字符拼合（titleAlternatives 保留
  * 连字符形态）；中文句点式条目字段解析（作者按全角逗号切分、题名不再取成刊名）；
  * 刊期年份 vs 在线发表年份（onlineYear / onlineDate）。
+ * v6：callout 的句子按真正的句末标点定位（。！？； 等全角标点与半角句末规则），限定在
+ * 所在的段落单元内（标题 / 题注 / 公式等自成一体的小单元不向外吞正文）；带标记与句子
+ * 在 chunk.text 内的字符跨度（markerStart / markerEnd / sentenceStart / sentenceEnd），
+ * 引用与论断的绑定据此按位置校验。旧版只认 ASCII 的 . ! ?，中文段落整段被当成一句并
+ * 截到 600 字，截断处之后的标记在句子里找不到位置。
  */
-export const REFERENCE_EXTRACTION_VERSION = `v5.n${REFERENCE_NORMALIZATION_VERSION}`;
+export const REFERENCE_EXTRACTION_VERSION = `v6.n${REFERENCE_NORMALIZATION_VERSION}`;
 
 /** range 展开上限（防 [1-999] 之类解析事故） */
 const RANGE_EXPAND_LIMIT = 60;
@@ -254,7 +260,7 @@ export class ReferenceExtractor {
           }
           return { label: String(label), referenceId: reference.referenceId, status: "resolved" as const };
         });
-        const sentence = sentenceAround(text, match.index ?? 0, (match[0] ?? "").length);
+        const location = locateCalloutSentence(chunk, match.index ?? 0, (match[0] ?? "").length);
         pushCallout({
           style: "numeric",
           references: relations,
@@ -262,9 +268,15 @@ export class ReferenceExtractor {
           page: pageOfOffset(chunk, match.index ?? 0),
           sectionId: chunk.sectionId,
           chunkId: chunk.chunkId,
-          sentence: sentence.sentence,
-          ...(sentence.before !== "" ? { contextBefore: sentence.before } : {}),
-          ...(sentence.after !== "" ? { contextAfter: sentence.after } : {}),
+          sentence: location.sentence,
+          markerStart: location.markerStart,
+          markerEnd: location.markerEnd,
+          ...(location.markerOffset !== undefined ? { markerOffset: location.markerOffset } : {}),
+          sentenceStart: location.sentenceStart,
+          sentenceEnd: location.sentenceEnd,
+          ...(location.sentenceTruncated ? { sentenceTruncated: true as const } : {}),
+          ...(location.before !== "" ? { contextBefore: location.before } : {}),
+          ...(location.after !== "" ? { contextAfter: location.after } : {}),
         });
       }
       // author-year：(Surname, 2017) / (Surname et al., 2017) / (Surname and Other, 2017)
@@ -273,7 +285,7 @@ export class ReferenceExtractor {
       for (const match of text.matchAll(authorYearPattern)) {
         const label = `${match[1] ?? ""}, ${match[2] ?? ""}`;
         const relations = resolveAuthorYear(label, references);
-        const sentence = sentenceAround(text, match.index ?? 0, (match[0] ?? "").length);
+        const location = locateCalloutSentence(chunk, match.index ?? 0, (match[0] ?? "").length);
         pushCallout({
           style: "author-year",
           references: relations,
@@ -281,9 +293,15 @@ export class ReferenceExtractor {
           page: pageOfOffset(chunk, match.index ?? 0),
           sectionId: chunk.sectionId,
           chunkId: chunk.chunkId,
-          sentence: sentence.sentence,
-          ...(sentence.before !== "" ? { contextBefore: sentence.before } : {}),
-          ...(sentence.after !== "" ? { contextAfter: sentence.after } : {}),
+          sentence: location.sentence,
+          markerStart: location.markerStart,
+          markerEnd: location.markerEnd,
+          ...(location.markerOffset !== undefined ? { markerOffset: location.markerOffset } : {}),
+          sentenceStart: location.sentenceStart,
+          sentenceEnd: location.sentenceEnd,
+          ...(location.sentenceTruncated ? { sentenceTruncated: true as const } : {}),
+          ...(location.before !== "" ? { contextBefore: location.before } : {}),
+          ...(location.after !== "" ? { contextAfter: location.after } : {}),
         });
       }
       // 中文 author-year（CJK 期刊正文实测）：`Liao等人（2020）` / `Islam 等人(2017)` / `李四等（2020）`
@@ -293,7 +311,7 @@ export class ReferenceExtractor {
       for (const match of text.matchAll(cjkAuthorYearPattern)) {
         const label = `${match[1] ?? ""}, ${match[2] ?? ""}`;
         const relations = resolveAuthorYear(label, references);
-        const sentence = sentenceAround(text, match.index ?? 0, (match[0] ?? "").length);
+        const location = locateCalloutSentence(chunk, match.index ?? 0, (match[0] ?? "").length);
         pushCallout({
           style: "author-year",
           references: relations,
@@ -301,9 +319,15 @@ export class ReferenceExtractor {
           page: pageOfOffset(chunk, match.index ?? 0),
           sectionId: chunk.sectionId,
           chunkId: chunk.chunkId,
-          sentence: sentence.sentence,
-          ...(sentence.before !== "" ? { contextBefore: sentence.before } : {}),
-          ...(sentence.after !== "" ? { contextAfter: sentence.after } : {}),
+          sentence: location.sentence,
+          markerStart: location.markerStart,
+          markerEnd: location.markerEnd,
+          ...(location.markerOffset !== undefined ? { markerOffset: location.markerOffset } : {}),
+          sentenceStart: location.sentenceStart,
+          sentenceEnd: location.sentenceEnd,
+          ...(location.sentenceTruncated ? { sentenceTruncated: true as const } : {}),
+          ...(location.before !== "" ? { contextBefore: location.before } : {}),
+          ...(location.after !== "" ? { contextAfter: location.after } : {}),
         });
       }
     }
@@ -940,21 +964,229 @@ function resolveAuthorYear(
 
 // ---- 句子定位 ----
 
-function sentenceAround(
-  text: string,
-  start: number,
-  length: number,
-): { sentence: string; before: string; after: string } {
-  const beforePart = /[^.!?]*$/.exec(text.slice(0, start))?.[0] ?? "";
-  const afterPart = /^[^.!?]*[.!?]?/.exec(text.slice(start + length))?.[0] ?? "";
-  const marker = text.slice(start, start + length);
-  const sentence = `${beforePart.trimStart()}${marker}${afterPart}`.replace(/\s+/g, " ").trim();
+/** 句子窗口上限：原句更长时以标记为中心截取，并如实标记 sentenceTruncated */
+const SENTENCE_MAX_CHARS = 600;
+
+/** 一律是句子边界的句末标点（全角句号 / 叹号 / 问号 / 分号 / 句点 + 半角分号） */
+const STRONG_TERMINATORS = new Set(["。", "！", "？", "；", "．", "｡", ";"]);
+
+/** 句末标点之后同属句子收尾的闭合符号 */
+const CLOSERS = new Set(["”", "’", "\"", "'", "」", "』", "）", ")", "]", "】", "》", "〉"]);
+
+/** 句点前出现时句点不算句子边界的缩写（小写） */
+const ABBREVIATIONS = new Set([
+  "et", "al", "etc", "vs", "cf", "fig", "figs", "eq", "eqs", "ref", "refs", "sec", "secs", "tab",
+  "no", "vol", "pp", "approx", "resp", "viz", "ca", "jr", "sr", "st", "dr", "mr", "mrs", "prof",
+  "eds", "ed", "ex", "i.e", "e.g", "capt", "col", "cols", "dept", "est", "inc", "ltd",
+]);
+
+/** 会向外延伸到相邻单元的正文角色；其余角色（标题 / 题注 / 表格 / 公式 / 条目 …）自成一体 */
+const PROSE_ROLES = new Set<PaperTextRole | undefined>(["body", "abstract", undefined]);
+
+const PARAGRAPH_BREAK = /\n[^\S\n]*\n/u;
+
+export interface CalloutSentenceLocation {
+  /** 所在句子（折叠空白）；原句超长时是以标记为中心截取的窗口 */
+  sentence: string;
+  /** chunk.text 内标记的字符区间 [markerStart, markerEnd) */
+  markerStart: number;
+  markerEnd: number;
+  /** chunk.text 内生成 sentence 的原文窗口 [sentenceStart, sentenceEnd)，与标记同一坐标系 */
+  sentenceStart: number;
+  sentenceEnd: number;
+  /** 标记在 sentence 里的下标；窗口里找不到标记时缺省 */
+  markerOffset?: number;
+  sentenceTruncated: boolean;
+  /** 句子窗口之外的前文 / 后文 */
+  before: string;
+  after: string;
+}
+
+/** 两个相邻单元之间是否是段落分界（空行）。跨页 / 跨栏拆开的同一段落拼接处没有空行 */
+function paragraphBreak(text: string, previousEnd: number, nextStart: number): boolean {
+  return PARAGRAPH_BREAK.test(text.slice(previousEnd, nextStart + 2));
+}
+
+/** 句子所在的原文范围：标记所在单元；正文单元延伸到同一段落的相邻正文单元 */
+function sentenceBounds(chunk: PaperChunk, offset: number): { start: number; end: number } {
+  const units = chunk.units;
+  const whole = { start: 0, end: chunk.text.length };
+  if (units === undefined || units.length === 0) {
+    return whole;
+  }
+  const text = chunk.text;
+  const at = units.findIndex((unit) => offset >= unit.start && offset < unit.end);
+  if (at < 0) {
+    return whole;
+  }
+  if (!PROSE_ROLES.has(units[at]!.role)) {
+    return { start: units[at]!.start, end: units[at]!.end };
+  }
+  const sameParagraph = (previous: PaperChunkUnit, next: PaperChunkUnit): boolean =>
+    PROSE_ROLES.has(next.role) && !paragraphBreak(text, previous.end, next.start);
+  let first = at;
+  while (first > 0 && sameParagraph(units[first - 1]!, units[first]!)) {
+    first -= 1;
+  }
+  let last = at;
+  while (last + 1 < units.length && sameParagraph(units[last]!, units[last + 1]!)) {
+    last += 1;
+  }
+  return { start: units[first]!.start, end: units[last]!.end };
+}
+
+/**
+ * 原文 index 处的字符是否结束一个句子。全角句末标点与半角 ; ? 一律算；半角句点要排除
+ * 小数、版本号、缩写（et al. / Fig. 2 / e.g.）与人名首字母（J.）。
+ */
+function isSentenceTerminator(text: string, index: number): boolean {
+  const char = text[index] ?? "";
+  if (STRONG_TERMINATORS.has(char)) {
+    return true;
+  }
+  if (char === "?") {
+    return true;
+  }
+  if (char === "!") {
+    return text[index + 1] !== "=";
+  }
+  if (char !== ".") {
+    return false;
+  }
+  const previous = text[index - 1] ?? "";
+  const next = text[index + 1] ?? "";
+  if (/\d/u.test(previous) && /\d/u.test(next)) {
+    return false;
+  }
+  if (/[A-Za-z0-9]/u.test(next)) {
+    return false;
+  }
+  const leading = text.slice(Math.max(0, index - 8), index);
+  const word = /[A-Za-z]+$/u.exec(leading)?.[0] ?? "";
+  if (word === "") {
+    return true;
+  }
+  if (ABBREVIATIONS.has(word.toLowerCase())) {
+    return false;
+  }
+  if (/^[A-Za-z]$/u.test(word)) {
+    // 单个字母：缩写链（U.S. / i.e.）或人名首字母（Smith J.）
+    const before = leading.slice(0, -1);
+    if (before.endsWith(".") || /^\s*$/u.test(before)) {
+      return false;
+    }
+  }
+  // Fig. 2 / No. 5 / pp. 12-14：短标签后接数字
+  return !(/^\s*\d/u.test(next) && word.length <= 4);
+}
+
+/** 句末标点之后：闭合符号与紧随的句末标点仍属于前一句的收尾 */
+function afterSentenceEnd(text: string, from: number, limit: number): number {
+  let at = from;
+  while (at < limit && (CLOSERS.has(text[at] ?? "") || STRONG_TERMINATORS.has(text[at] ?? ""))) {
+    at += 1;
+  }
+  return at;
+}
+
+/**
+ * 引用标记所在句子的确定性定位。句子 = 标记所在段落内、前后最近句末标点（或段落分界）
+ * 之间的文本；旧版只认 ASCII 的 . ! ?，中文段落整段被当成一句并从头截断。
+ */
+export function locateCalloutSentence(
+  chunk: PaperChunk,
+  markerStart: number,
+  markerLength: number,
+): CalloutSentenceLocation {
+  const text = chunk.text;
+  const markerEnd = markerStart + markerLength;
+  const bounds = sentenceBounds(chunk, markerStart);
+  const breaks: Array<{ start: number; end: number }> = [];
+  for (const match of text.slice(bounds.start, bounds.end).matchAll(/\n[^\S\n]*\n/gu)) {
+    breaks.push({ start: bounds.start + (match.index ?? 0), end: bounds.start + (match.index ?? 0) + match[0].length });
+  }
+
+  let sentenceStart = bounds.start;
+  for (let index = markerStart - 1; index >= bounds.start; index -= 1) {
+    const paragraphEnd = breaks.find((range) => index >= range.start && index < range.end);
+    if (paragraphEnd !== undefined) {
+      sentenceStart = paragraphEnd.end;
+      break;
+    }
+    if (isSentenceTerminator(text, index)) {
+      sentenceStart = afterSentenceEnd(text, index + 1, markerStart);
+      break;
+    }
+  }
+
+  let sentenceEnd = bounds.end;
+  for (let index = markerEnd; index < bounds.end; index += 1) {
+    const paragraphEnd = breaks.find((range) => index >= range.start && index < range.end);
+    if (paragraphEnd !== undefined) {
+      sentenceEnd = paragraphEnd.start;
+      break;
+    }
+    if (isSentenceTerminator(text, index)) {
+      sentenceEnd = afterSentenceEnd(text, index + 1, bounds.end);
+      break;
+    }
+  }
+
+  let windowStart = sentenceStart;
+  let windowEnd = sentenceEnd;
+  let sentenceTruncated = false;
+  if (sentenceEnd - sentenceStart > SENTENCE_MAX_CHARS) {
+    sentenceTruncated = true;
+    const lead = Math.min(markerStart - sentenceStart, Math.floor((sentenceEnd - sentenceStart - SENTENCE_MAX_CHARS) / 2));
+    windowStart = sentenceStart + lead;
+    windowEnd = windowStart + SENTENCE_MAX_CHARS;
+    if (windowEnd < markerEnd) {
+      windowEnd = Math.min(sentenceEnd, markerEnd);
+      windowStart = Math.max(sentenceStart, windowEnd - SENTENCE_MAX_CHARS);
+    }
+  }
+  const collapse = (value: string): string => value.replace(/\s+/gu, " ").trim();
+  const window = collapseTrackingMarker(text.slice(windowStart, windowEnd), markerStart - windowStart, markerEnd - windowStart);
   return {
-    sentence: sentence.slice(0, 600),
-    before: text.slice(Math.max(0, start - CONTEXT_CHARS), start).replace(/\s+/g, " ").trim(),
-    after: text
-      .slice(start + length, start + length + CONTEXT_CHARS)
-      .replace(/\s+/g, " ")
-      .trim(),
+    sentence: window.text,
+    markerStart,
+    markerEnd,
+    /** 标记在折叠空白后的句子里的下标（绑定按位置校验用）；窗口里找不到标记时不给 */
+    ...(window.markerOffset >= 0 ? { markerOffset: window.markerOffset } : {}),
+    sentenceStart: windowStart,
+    sentenceEnd: windowEnd,
+    sentenceTruncated,
+    before: collapse(text.slice(Math.max(bounds.start, windowStart - CONTEXT_CHARS), windowStart)),
+    after: collapse(text.slice(windowEnd, Math.min(bounds.end, windowEnd + CONTEXT_CHARS))),
   };
+}
+
+/** 折叠空白（与 replace(/\s+/g, " ").trim() 等价），并给出标记在折叠后文本里的下标 */
+function collapseTrackingMarker(
+  raw: string,
+  markerStart: number,
+  markerEnd: number,
+): { text: string; markerOffset: number } {
+  let text = "";
+  let markerOffset = -1;
+  let index = 0;
+  while (index < raw.length) {
+    if (/\s/u.test(raw[index]!)) {
+      let end = index;
+      while (end < raw.length && /\s/u.test(raw[end]!)) {
+        end += 1;
+      }
+      if (text.length > 0 && end < raw.length) {
+        text += " ";
+      }
+      index = end;
+      continue;
+    }
+    if (index === markerStart) {
+      markerOffset = text.length;
+    }
+    text += raw[index]!;
+    index += 1;
+  }
+  return { text, markerOffset: markerOffset >= 0 && markerEnd <= raw.length ? markerOffset : -1 };
 }

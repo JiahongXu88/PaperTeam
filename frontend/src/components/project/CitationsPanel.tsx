@@ -301,6 +301,14 @@ export function CitationsPanel({ projectId }: { projectId: string }) {
                     />
                   );
                 })}
+                {(report.semantic.binding?.unresolved ?? 0) > 0 ? (
+                  <span
+                    className="ledger-item muted"
+                    title="这些记录没有进入语义判断：引用标记与论断的对应关系无法确定（不代表引用存在错误）"
+                  >
+                    其中对应关系未定 {report.semantic.binding?.unresolved} 条（未作语义判断）
+                  </span>
+                ) : null}
               </>
             ) : (
               <span className="ledger-item muted">

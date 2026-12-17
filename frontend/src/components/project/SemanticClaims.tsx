@@ -164,6 +164,11 @@ function ClaimRow({
   const excludedNumbers = (claim.excludedReferenceIds ?? [])
     .map((referenceId) => referenceById.get(referenceId)?.number ?? referenceId)
     .join(", ");
+  // 论断与引用的对应方式（v7）：未定 / 资源出处引用的记录没有进入语义判断
+  const binding = claim.binding;
+  const bindingUnresolved = binding?.method === "unresolved";
+  const resourceAttribution = claim.reasonCode === "OWN_EXPERIMENT_RESOURCE_CITATION";
+  const rejectedBindings = binding?.rejectedCitationIds ?? [];
 
   return (
     <article className={`gutter-row claim-row claim-${claim.verdict.toLowerCase()}`} data-testid="claim-row">
@@ -175,14 +180,40 @@ function ClaimRow({
           <span
             className={`status status-tone-${verdictStyle.tone}`}
             title={
-              claim.verdict === "INSUFFICIENT_EVIDENCE"
-                ? "当前未获取到足够摘要或正文证据，不代表引用存在错误"
-                : undefined
+              bindingUnresolved
+                ? "引用标记与论断的对应关系无法确定，未作语义判断；不代表引用存在错误"
+                : resourceAttribution
+                  ? "引用标识本文实验所用数据 / 工具的来源；语义核验跳过"
+                  : claim.verdict === "INSUFFICIENT_EVIDENCE"
+                    ? "当前未获取到足够摘要或正文证据，不代表引用存在错误"
+                    : undefined
             }
           >
             {verdictStyle.label}
           </span>
-          {claim.reasonCode !== undefined ? (
+          {bindingUnresolved ? (
+            <span
+              className="chip"
+              title="引用标记与论断的对应关系无法确定（论断拆解不可用，或模型给出的绑定在原文里站不住）；保留出处整句，未作语义判断"
+              data-testid="claim-binding-unresolved"
+            >
+              对应关系未定
+            </span>
+          ) : null}
+          {resourceAttribution ? (
+            <span className="chip" title={REASON_CODE_LABELS.OWN_EXPERIMENT_RESOURCE_CITATION} data-testid="claim-resource-attribution">
+              资源出处引用
+            </span>
+          ) : null}
+          {rejectedBindings.length > 0 ? (
+            <span
+              className="chip"
+              title={`模型把这条论断绑到 ${rejectedBindings.join("、")}，但这些标记不在它的原文片段附近，已剔除（只剔除、不补绑）`}
+            >
+              已剔除 {rejectedBindings.length} 个站不住的绑定
+            </span>
+          ) : null}
+          {claim.reasonCode !== undefined && !bindingUnresolved && !resourceAttribution ? (
             <span className="chip" title={claim.reasonCode}>
               {REASON_CODE_LABELS[claim.reasonCode] ?? claim.reasonCode}
             </span>
@@ -206,7 +237,10 @@ function ClaimRow({
           )}
           {claim.status === "failed" ? <span className="chip chip-tone-danger">模型调用失败（可重试）</span> : null}
         </div>
-        <blockquote className="finding-claim reading">「{stripSoftHyphens(claim.claimText)}」</blockquote>
+        <blockquote className="finding-claim reading">
+          {bindingUnresolved ? <span className="muted">出处整句（未确定该引用支撑哪条论断）：</span> : null}
+          「{stripSoftHyphens(claim.claimText)}」
+        </blockquote>
         {claim.sourceSentence !== undefined && claim.sourceSentence !== claim.claimText ? (
           <details className="ref-details">
             <summary>来源句（含引用标记）</summary>
@@ -244,14 +278,43 @@ function ClaimRow({
           </p>
         ) : null}
         {claim.error !== undefined ? <p className="form-error">{claim.error}</p> : null}
-        <ClaimEvidence evidence={claim.evidence} repositoryUrl={metadata?.canonical?.software?.repositoryUrl} />
+        <ClaimEvidence
+          evidence={claim.evidence}
+          repositoryUrl={metadata?.canonical?.software?.repositoryUrl}
+          noJudgment={bindingUnresolved ? "unresolved" : resourceAttribution ? "resource" : undefined}
+        />
       </div>
     </article>
   );
 }
 
-/** 证据区：有则列出（来源/等级/片段/DOI/URL/页码），无则明示 */
-function ClaimEvidence({ evidence, repositoryUrl }: { evidence: EvidenceRecordView[]; repositoryUrl?: string }) {
+/**
+ * 证据区：有则列出（来源/等级/片段/DOI/URL/页码），无则明示。
+ * 没有进入语义判断的记录（对应关系未定 / 资源出处引用）写明原因，不显示成「未获得足够证据」。
+ */
+function ClaimEvidence({
+  evidence,
+  repositoryUrl,
+  noJudgment,
+}: {
+  evidence: EvidenceRecordView[];
+  repositoryUrl?: string;
+  noJudgment?: "unresolved" | "resource";
+}) {
+  if (noJudgment === "unresolved") {
+    return (
+      <p className="claim-evidence-empty" title="对应关系未定不是论文问题">
+        未进入语义判断：引用标记与论断的对应关系无法确定（不代表引用存在错误）。
+      </p>
+    );
+  }
+  if (noJudgment === "resource") {
+    return (
+      <p className="claim-evidence-empty" title="资源出处引用不需要被引文献证明">
+        资源出处引用：语义核验跳过——本文的采样、划分与运行设定由本研究自证，不需要被引文献证明。
+      </p>
+    );
+  }
   if (evidence.length === 0) {
     return (
       <p className="claim-evidence-empty" title="INSUFFICIENT_EVIDENCE 不是论文问题">

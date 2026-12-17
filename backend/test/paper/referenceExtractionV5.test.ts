@@ -275,7 +275,9 @@ describe("ReferenceExtractor v5：逐条页码（chunk.units）", () => {
 });
 
 describe("提取算法版本", () => {
-  it("REFERENCE_EXTRACTION_VERSION 升到 v5（旧提取结果自动重提）", () => {
-    expect(REFERENCE_EXTRACTION_VERSION).toMatch(/^v5\.n\d+$/);
+  // v6：callout 句子按全角句末标点定位并带字符跨度（见 calloutSentenceAnchors.test.ts）；
+  // 旧提取结果没有跨度，下次 extract 自动重提
+  it("REFERENCE_EXTRACTION_VERSION 升到 v6（旧提取结果自动重提）", () => {
+    expect(REFERENCE_EXTRACTION_VERSION).toMatch(/^v6\.n\d+$/);
   });
 });

@@ -84,6 +84,15 @@ const REASON_CODE_LABELS: Record<string, string> = {
   REFERENCE_UNVERIFIED: "文献真实性未确立，语义核验跳过",
   LOW_RELEVANCE: "现有证据与论断相关性不足",
   UNQUOTED_CONTRADICTION: "judge 判矛盾但引不出逐字反向引文，矛盾结论不可采信",
+  CITATION_BINDING_UNRESOLVED: "引用标记与论断的对应关系无法确定，未作语义判断",
+  OWN_EXPERIMENT_RESOURCE_CITATION: "资源出处引用：本文实验设定由本研究自证，不需要被引文献证明",
+};
+
+/** 论断与引用的对应方式（v7 记录带 binding；旧记录没有） */
+const BINDING_LABELS: Record<string, string> = {
+  model: "模型拆解绑定（经原文位置校验）",
+  sentence: "整句绑定（简单句或句末标记）",
+  unresolved: "对应关系未定（未确定该引用支撑哪条论断）",
 };
 
 const EVIDENCE_LEVEL_LABELS: Record<string, string> = {
@@ -376,6 +385,7 @@ export class ReviewReportExporter {
     const semanticMode = input.citationSemanticMode ?? report.citationSemanticMode ?? "full";
     let pending = 0;
     let insufficient: ClaimCitationRecord[] = [];
+    let bindingUnresolved = 0;
     if (semanticMode === "off") {
       push("## 引用语义核验", "");
       push("本轮未开启引用语义核验（仅执行引用真实性与元数据核验）。", "");
@@ -406,7 +416,14 @@ export class ReviewReportExporter {
       for (const verdict of verdictOrder) {
         const list = byVerdict.get(verdict) ?? [];
         if (list.length > 0) {
-          push(`| ${VERDICT_EMOJI[verdict] ?? ""} ${verdictLabel(verdict)} | ${list.length} |`);
+          // 「无法自动判断」里混有对应关系未定的记录时点明条数（两类原因不同，明细分节）
+          const undetermined =
+            verdict === "INSUFFICIENT_EVIDENCE"
+              ? list.filter((claim) => claim.reasonCode === "CITATION_BINDING_UNRESOLVED").length
+              : 0;
+          push(
+            `| ${VERDICT_EMOJI[verdict] ?? ""} ${verdictLabel(verdict)} | ${list.length}${undetermined > 0 ? `（其中对应关系未定 ${undetermined} 条）` : ""} |`,
+          );
         }
       }
       pending = claims.filter((c) => c.status === "pending").length;
@@ -414,6 +431,29 @@ export class ReviewReportExporter {
         push(`| 待核验（本轮未处理） | ${pending} |`);
       }
       push("");
+      // 论断与引用的对应方式（v7 记录才有；全部是旧记录时不输出）
+      const bindingCounts = { model: 0, sentence: 0, unresolved: 0 };
+      for (const claim of claims) {
+        if (claim.binding !== undefined) {
+          bindingCounts[claim.binding.method] += 1;
+        }
+      }
+      if (bindingCounts.model + bindingCounts.sentence + bindingCounts.unresolved > 0) {
+        push(
+          `论断与引用的对应方式：模型拆解绑定 ${bindingCounts.model} 条 / 整句绑定 ${bindingCounts.sentence} 条 / 对应关系未定 ${bindingCounts.unresolved} 条（未定的记录未作语义判断，不代表引用存在问题）。`,
+          "",
+        );
+      }
+      // 资源出处引用：语义核验跳过，不算证据不足
+      const resourceAttributions = claims.filter((claim) => claim.reasonCode === "OWN_EXPERIMENT_RESOURCE_CITATION");
+      if (resourceAttributions.length > 0) {
+        push(`### 资源出处引用（${resourceAttributions.length} 条，语义核验跳过）`, "");
+        push("这些引用标识本文实验所用数据集 / 工具的来源；本文的采样、划分与运行设定由本研究自证，不需要被引文献证明（被引对象的真实性由书目核验负责）。", "");
+        for (const claim of resourceAttributions) {
+          push(this.describeClaim(claim, referenceById, sectionTitle, metadataById, false));
+        }
+        push("");
+      }
 
       if (semanticMode === "contradiction_only") {
         // 只展开明确矛盾；未发现矛盾不逐条铺开（避免噪音）
@@ -438,7 +478,35 @@ export class ReviewReportExporter {
             push(this.describeClaim(claim, referenceById, sectionTitle, metadataById, true));
           }
         }
-        insufficient = byVerdict.get("INSUFFICIENT_EVIDENCE") ?? [];
+        // 已支撑 / 部分支撑：全部终态记录都在报告里可见（此前只有计数）
+        const supportedVerdicts: Array<(typeof verdictOrder)[number]> = ["PARTIALLY_SUPPORTED", "SUPPORTED"];
+        for (const verdict of supportedVerdicts) {
+          const list = byVerdict.get(verdict) ?? [];
+          if (list.length === 0) {
+            continue;
+          }
+          push(`### ${verdictLabel(verdict)}（${list.length} 条）`, "");
+          for (const claim of list) {
+            push(this.describeClaim(claim, referenceById, sectionTitle, metadataById, false));
+          }
+        }
+        // 无法自动判断分两类：对应关系未定（不知道该核对哪条论断）与证据不足（没有可判证据）
+        const undetermined = (byVerdict.get("INSUFFICIENT_EVIDENCE") ?? []).filter(
+          (claim) => claim.reasonCode === "CITATION_BINDING_UNRESOLVED",
+        );
+        if (undetermined.length > 0) {
+          bindingUnresolved = undetermined.length;
+          push(
+            `### 对应关系未定（${undetermined.length} 条——引用标记与论断的对应关系无法确定，未作语义判断，不代表引用存在问题）`,
+            "",
+          );
+          for (const claim of undetermined) {
+            push(this.describeClaim(claim, referenceById, sectionTitle, metadataById, false));
+          }
+        }
+        insufficient = (byVerdict.get("INSUFFICIENT_EVIDENCE") ?? []).filter(
+          (claim) => claim.reasonCode !== "CITATION_BINDING_UNRESOLVED",
+        );
         if (insufficient.length > 0) {
           push(
             `### 无法自动判断（证据不足，${insufficient.length} 条——只表示未获取到足够摘要/正文证据，不代表引用存在问题）`,
@@ -551,6 +619,11 @@ export class ReviewReportExporter {
     if (insufficient.length > 0) {
       unresolved.push(
         `- 无法自动判断（证据不足）的论断-引用对：${insufficient.length} 条（只表示未获取到足够摘要/正文证据，不是论文缺陷；见上文语义核验明细）`,
+      );
+    }
+    if (bindingUnresolved > 0) {
+      unresolved.push(
+        `- 对应关系未定的论断-引用对：${bindingUnresolved} 条（引用标记与论断的对应关系无法确定，未作语义判断；见上文语义核验明细）`,
       );
     }
     if (pending > 0) {
@@ -702,27 +775,42 @@ export class ReviewReportExporter {
         : `引用 [${number}]`;
     const lines: string[] = [];
     const headline = `p${claim.page}｜${section}｜${groupLabel} → 状态：${VERDICT_EMOJI[claim.verdict] ?? ""} ${verdictLabel(claim.verdict)}`;
+    const bindingUnresolved = claim.binding?.method === "unresolved";
+    // 没有进入语义判断的记录（对应关系未定 / 资源出处引用）：不写「未获得足够证据」
+    const noJudgment = bindingUnresolved || claim.reasonCode === "OWN_EXPERIMENT_RESOURCE_CITATION";
+    const bindingLines =
+      claim.binding === undefined
+        ? []
+        : [
+            `  - 论断与引用的对应方式：${BINDING_LABELS[claim.binding.method] ?? claim.binding.method}${
+              claim.binding.rejectedCitationIds !== undefined && claim.binding.rejectedCitationIds.length > 0
+                ? `；模型给出但不采信的标记：${claim.binding.rejectedCitationIds.join("、")}`
+                : ""
+            }`,
+          ];
     if (!detailed) {
       // 紧凑形态（无法自动判断全量保留时控制篇幅）；reasonCode 后缀与理由重复时不再追加
       const reasonCodeLabel =
         claim.reasonCode !== undefined ? (REASON_CODE_LABELS[claim.reasonCode] ?? claim.reasonCode) : undefined;
+      // 没有证据的未定记录归在「证据不足」下：注明对应方式也还没定
+      const pendingBinding = bindingUnresolved && claim.reasonCode !== "CITATION_BINDING_UNRESOLVED" ? "（对应方式仍是未定）" : "";
       const reasonSuffix =
-        reasonCodeLabel !== undefined && !(claim.reason ?? "").includes(reasonCodeLabel)
-          ? `（${reasonCodeLabel}）`
-          : "";
+        reasonCodeLabel !== undefined && !(claim.reason ?? "").includes(reasonCodeLabel) ? `（${reasonCodeLabel}）` : "";
       const refTitle = reference?.title ?? truncate(reference?.rawText ?? claim.referenceId, 60);
       lines.push(
         `- **${headline}**`,
-        `  - 论断：「${esc(truncate(claim.claimText, CLAIM_MAX_CHARS))}」`,
+        bindingUnresolved
+          ? `  - 出处整句（未确定该引用支撑哪条论断）：「${esc(truncate(claim.claimText, CLAIM_MAX_CHARS))}」`
+          : `  - 论断：「${esc(truncate(claim.claimText, CLAIM_MAX_CHARS))}」`,
         `  - 被引文献：${esc(truncate(refTitle, 100))}${(claim.referenceIds?.length ?? 1) > 1 ? ` 等 ${claim.referenceIds!.length} 篇` : ""}`,
-        `  - 理由：${esc(truncate(claim.reason ?? "—", 200))}${reasonSuffix}`,
+        `  - 理由：${esc(truncate(claim.reason ?? "—", 200))}${reasonSuffix}${pendingBinding}`,
       );
       if (claim.evidence.length > 0) {
         const evidence = claim.evidence[0]!;
         lines.push(
           `  - 证据（${EVIDENCE_LEVEL_LABELS[evidence.evidenceLevel] ?? evidence.evidenceLevel}，${evidence.source}）：${esc(truncate(evidence.text.split("\n")[0] ?? "", EVIDENCE_MAX_CHARS))}`,
         );
-      } else {
+      } else if (!noJudgment) {
         lines.push("  - 证据：当前未获得足够可核验的原文证据（自动核验无法判断，不代表引用存在错误）。");
       }
     } else {
@@ -736,6 +824,7 @@ export class ReviewReportExporter {
           ? `  - 被引文献组：${claim.groupRawText ?? `[${numbers}]`}（${claim.referenceIds!.length} 篇共同支撑，成员 [${numbers}]）`
           : `  - 被引文献：[${numbers}]`,
         `  - 文献真实性：${metadata !== undefined ? citationStatusLabel(metadata) : statusLabel("SKIPPED_NO_METADATA")}`,
+        ...bindingLines,
         `  - 理由：${esc(claim.reason ?? "—")}`,
       );
       if (claim.excludedReferenceIds !== undefined && claim.excludedReferenceIds.length > 0) {

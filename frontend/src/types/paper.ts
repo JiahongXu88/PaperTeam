@@ -144,7 +144,17 @@ export type InsufficientReasonCodeView =
   | "PROVIDER_ERROR"
   | "REFERENCE_UNVERIFIED"
   | "LOW_RELEVANCE"
-  | "UNQUOTED_CONTRADICTION";
+  | "UNQUOTED_CONTRADICTION"
+  | "CITATION_BINDING_UNRESOLVED"
+  | "OWN_EXPERIMENT_RESOURCE_CITATION";
+
+/** 论断与引用的对应方式（v7 记录；旧记录没有） */
+export interface ClaimBindingView {
+  /** model = 拆解模型绑定并经原文位置校验；sentence = 整句绑定；unresolved = 归属不清，未作实质判断 */
+  method: "model" | "sentence" | "unresolved";
+  /** model：校验时被剔除的标记（不在该论断的原文片段附近） */
+  rejectedCitationIds?: string[];
+}
 
 export type EvidenceLevelView =
   | "abstract"
@@ -190,6 +200,8 @@ export interface ClaimRecordView {
   verdict: SemanticVerdict;
   reason?: string;
   reasonCode?: InsufficientReasonCodeView;
+  /** 论断与引用的对应方式（v7 起；旧记录没有） */
+  binding?: ClaimBindingView;
   evidence: EvidenceRecordView[];
   /** 组内被排除出证据的成员（真实性未确立 / 无摘要） */
   excludedReferenceIds?: string[];
@@ -206,6 +218,9 @@ export interface IntegrityReportView {
   semantic: {
     total: number;
     byVerdict: Record<SemanticVerdict, number>;
+    /** 论断与引用的对应方式统计（v7 起；旧报告没有） */
+    binding?: { model: number; sentence: number; unresolved: number; legacy: number };
+    byReasonCode?: Partial<Record<InsufficientReasonCodeView, number>>;
     gate: {
       probableFabricated: number;
       notFoundObligatory: number;

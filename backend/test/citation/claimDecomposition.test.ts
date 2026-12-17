@@ -109,6 +109,9 @@ describe("tagMarkers + cleanClaimText", () => {
 
   it("cleanClaimText：去 token / 数字标记；剥 PDF 行首残留（arXiv 水印尾巴、章节号）；压空白", () => {
     expect(cleanClaimText("Architecture A ⟦CT001⟧ is strong [3, 4, 5].")).toBe("Architecture A is strong.");
+    // 以数量开头的论断不是章节号：数字保留（旧规则会把「20 段…」剥成「段…」）
+    expect(cleanClaimText("20 段视频由人工逐帧标注，覆盖 4 个路口。")).toBe("20 段视频由人工逐帧标注，覆盖 4 个路口。");
+    expect(cleanClaimText("3 类目标被标注在 12 段视频里。")).toBe("3 类目标被标注在 12 段视频里。");
     expect(cleanClaimText("CL] 2 Aug 2023 1 Introduction Recurrent networks are widely used.")).toBe(
       "Introduction Recurrent networks are widely used.",
     );
@@ -142,13 +145,14 @@ describe("parseDecompositionSentence：模型输出防御", () => {
       group,
     );
     expect(claims).not.toBeNull();
-    // CT999 不在句内 → 过滤；CT003 未被任何论断绑定 → 补绑到最后一条已绑定论断
-    expect(claims![0]!.citationIds).toEqual(["CT001", "CT003"]);
+    // CT999 不在句内 → 过滤；模型只绑了 CT001 → 只保留 CT001（CT003 未被绑定，不补绑：
+    // 由 planFromModelOutput 保留为未定，见 claimBindingAnchors.test.ts）
+    expect(claims![0]!.citationIds).toEqual(["CT001"]);
     expect(claims![1]!.citationIds).toEqual([]); // 空绑定 = 不需要引用支撑（预告性表述）
     expect(claims!.map((claim) => claim.claimIndex)).toEqual([1, 2]);
   });
 
-  it("未绑定的组补绑到最后一条已绑定论断（组不能凭空消失）", () => {
+  it("未绑定的组不再补绑；模型给的绑定无法在原句中定位时不采信", () => {
     const claims = parseDecompositionSentence(
       {
         claims: [
@@ -159,14 +163,16 @@ describe("parseDecompositionSentence：模型输出防御", () => {
       group,
     );
     expect(claims![0]!.citationIds).toEqual([]); // 预告性论断保持未绑定
-    expect(claims![1]!.citationIds).toEqual(["CT001", "CT003"]); // 未覆盖的组补绑到这里
+    // 第二条论断的内容不在这句话里（模型自行改写）→ CT001 的绑定不采信
+    expect(claims![1]!.citationIds).toEqual([]);
+    expect(claims![1]!.rejectedCitationIds).toEqual(["CT001"]);
   });
 
   it("整句预告性表述：claims 空数组 = 合法结果（零记录），不是解析失败", () => {
     expect(parseDecompositionSentence({ claims: [] }, group)).toEqual([]);
   });
 
-  it("全部论断未绑定（纯预告句）：组无处补绑，保持空绑定（该句零记录）", () => {
+  it("全部论断未绑定：保持空绑定（这些引用组由规划层保留为未定，不补绑）", () => {
     const claims = parseDecompositionSentence(
       { claims: [{ text: "In the following sections, we will describe system Z.", markers: [] }] },
       group,
@@ -200,12 +206,23 @@ describe("fallbackPlan + buildDecompositionPrompt", () => {
     ],
   };
 
-  it("兜底：整句去标记 = 单论断，绑定全部组", () => {
+  it("兜底：句内多个引用组 → 每组一条未定论断（整句出处去标记，不再绑定全部组）", () => {
     const plan = fallbackPlan(group);
     expect(plan.method).toBe("fallback");
-    expect(plan.claims).toHaveLength(1);
+    expect(plan.fallbackBinding).toBe("unresolved");
+    expect(plan.claims.map((claim) => claim.citationIds)).toEqual([["CT001"], ["CT003"]]);
+    expect(plan.claims.every((claim) => claim.claimText === plan.claims[0]!.claimText)).toBe(true);
     expect(plan.claims[0]!.claimText).not.toContain("[3, 4, 5]");
-    expect(plan.claims[0]!.citationIds).toEqual(["CT001", "CT003"]);
+    expect(plan.claims[0]!.claimText).not.toContain("[1]");
+  });
+
+  it("兜底：单标记简单句 = 整句单论断，绑定该标记", () => {
+    const sentence = "Recurrent networks are widely used for sequence modeling [1].";
+    const plan = fallbackPlan(groupCalloutsBySentence([callout("CT001", "[1]", ["1"], sentence)])[0]!);
+    expect(plan.fallbackBinding).toBe("sentence");
+    expect(plan.claims).toHaveLength(1);
+    expect(plan.claims[0]!.claimText).toBe("Recurrent networks are widely used for sequence modeling.");
+    expect(plan.claims[0]!.citationIds).toEqual(["CT001"]);
   });
 
   it("批量 prompt：句子 id + 标记说明 + 输出契约", () => {

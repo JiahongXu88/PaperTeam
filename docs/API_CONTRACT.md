@@ -161,6 +161,24 @@
 > Quality Gate 以 informational 规则 `author_experiment_data_reported` 呈现；仍非
 > evidence-backed）。
 >
+> 2026-12-17 引用语义核验 v7（论断与引用对应关系的正确性）：正文引用标记的句子按
+> 句末标点（。！？； 等 + 半角句末规则）定位并限定在所在段落单元内，callout 新增
+> `markerStart / markerEnd / sentenceStart / sentenceEnd`（chunk.text 内字符区间）、
+> `markerOffset`、`sentenceTruncated`（提取版本 v6；旧提取结果自动重提）。语义记录新增
+> `binding { method: model | sentence | unresolved; rejectedCitationIds? }`：
+> model = 拆解模型给出、并经原文位置校验的绑定（只剔除、不补绑，被剔除的标记列出）；
+> sentence = 简单句 / 句末标记的整句绑定；unresolved = 对应关系未定，记录 id 为
+> `<citationId>-AC0`、`claimText` 为出处整句。`reasonCode` 新增两个枚举值：
+> `CITATION_BINDING_UNRESOLVED`（有可判证据但不知道该核对哪条论断——full 下
+> INSUFFICIENT_EVIDENCE、contradiction_only 下 SKIPPED，均零模型调用；与 NO_EVIDENCE
+> 「没有证据」是两回事）与 `OWN_EXPERIMENT_RESOURCE_CITATION`（引用只标识本文实验所用
+> 数据集 / 工具的来源——SKIPPED；关于资源本身的外部论断照常核验）。
+> `GET …/citation-report` 与 Review 报告的 `semantic` 汇总新增 `binding { model, sentence,
+> unresolved, legacy }` 与 `byReasonCode`；run checkpoint 的 `modelTelemetry` 新增
+> `unresolvedBindings / resourceAttributionSkipped`。重新规划后不再属于现行结论的
+> 当前版本 claim 记录会被删除（派生缓存；旧版本记录保持原样、不读出）。Markdown 导出
+> 新增「对应关系未定」「资源出处引用」「部分支持」「支持」小节（此前后两者只有计数）。
+>
 > M4.3 语义约定（前端依赖的事实）：**NOT_FOUND**（多源一致查无）≠ **PROVIDER_ERROR**
 > （检索暂时失败）≠ probable fabrication（≥3 源全一致零 error 才标记）；
 > 语义 verdict 固定（SUPPORTED / PARTIALLY_SUPPORTED / UNSUPPORTED /

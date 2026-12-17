@@ -144,6 +144,8 @@ export const REASON_CODE_LABELS: Record<string, string> = {
   REFERENCE_UNVERIFIED: "文献真实性未确立，语义核验跳过",
   LOW_RELEVANCE: "现有证据与论断相关性不足",
   UNQUOTED_CONTRADICTION: "判矛盾但引不出逐字反向引文，矛盾结论不可采信",
+  CITATION_BINDING_UNRESOLVED: "引用标记与论断的对应关系无法确定，未作语义判断",
+  OWN_EXPERIMENT_RESOURCE_CITATION: "资源出处引用：本文实验设定由本研究自证，不需要被引文献证明",
 };
 
 /** 引用条目类型 */

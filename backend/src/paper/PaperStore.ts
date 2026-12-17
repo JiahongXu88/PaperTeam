@@ -139,6 +139,15 @@ export class PaperStore {
     }
   }
 
+  /** 删除单条核验记录（规划变化后不再属于现行结论的派生缓存）；不存在时静默 */
+  async deleteRecord(
+    projectId: string,
+    kind: "metadata" | "claims" | "decomposition",
+    id: string,
+  ): Promise<void> {
+    await rm(join(this.citationDir(projectId), kind, `${id}.json`), { force: true });
+  }
+
   async listRecordIds(
     projectId: string,
     kind: "metadata" | "claims" | "decomposition",

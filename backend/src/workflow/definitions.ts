@@ -10247,6 +10247,9 @@ function citationClaimsStage(services: WorkflowServices): StageSpec {
           decompositionCacheHits: result.telemetry.decompositionCacheHits,
           fallbackSentencePlans: result.telemetry.fallbackSentencePlans,
           sentencesPlanned: result.telemetry.sentencesPlanned,
+          // v7：绑定未定 / 资源出处引用（均零模型调用）
+          unresolvedBindings: result.telemetry.unresolvedBindings,
+          resourceAttributionSkipped: result.telemetry.resourceAttributionSkipped,
         },
         durationMs: result.durationMs,
       };

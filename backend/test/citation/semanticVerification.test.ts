@@ -605,28 +605,44 @@ describe("M4.3.5 语义核验 v4（atomic claim × citation group，Fake Runtime
     expect(persisted).toHaveLength(11);
   });
 
-  it("拆解失败 → 确定性兜底（整句单论断、绑定全部组）；核验仍完整", async () => {
+  it("拆解失败 → 复合句的引用组保留为未定（零 judge 调用）；简单句照常核验", async () => {
+    const callsBefore = runtime.calls.length;
     runtime.failDecompose = true;
     const result = await service.verifyClaims(projectId, { force: true });
     runtime.failDecompose = false;
     const byId = new Map(result.records.map((r) => [r.claimCitationId, r]));
 
-    // 复合句兜底：单论断（整句去标记）+ 三组各一条记录（都绑定该论断）
+    // 复合句（三个引用组）拆不出来：归属不清 → 每组一条未定记录（AC0），整句出处去标记；
+    // 不再把整句绑定到全部组送去核验（那会要求每一组支撑整句话）
     const fallbackClaims = result.records.filter((r) => r.sourceSentence === COMPOUND_SENTENCE);
-    expect(fallbackClaims).toHaveLength(3); // CT001/CT002/CT003 各一条（AC1）
-    expect(new Set(fallbackClaims.map((r) => r.claimIndex)).size).toBe(1);
+    expect(fallbackClaims.map((r) => r.claimCitationId).sort()).toEqual(["CT001-AC0", "CT002-AC0", "CT003-AC0"]);
+    expect(fallbackClaims.every((r) => r.binding?.method === "unresolved")).toBe(true);
+    expect(fallbackClaims.every((r) => r.verdict === "INSUFFICIENT_EVIDENCE")).toBe(true);
+    expect(fallbackClaims.every((r) => r.reasonCode === "CITATION_BINDING_UNRESOLVED")).toBe(true);
+    expect(fallbackClaims.every((r) => r.severity === "info")).toBe(true);
     expect(fallbackClaims.every((r) => r.claimText === fallbackClaims[0]!.claimText)).toBe(true);
     expect(fallbackClaims[0]!.claimText).not.toContain("[3, 4, 5]");
-    expect(fallbackClaims.map((r) => r.citationId).sort()).toEqual(["CT001", "CT002", "CT003"]);
-    // 拆解失败：复合句退兜底；简单句本来就走兜底（8 句全部 fallback 计划）
+    const newCalls = runtime.calls.slice(callsBefore);
+    expect(
+      newCalls.filter((call) => call.scope.startsWith("citation/semantic/")).some((call) => /-ac0$/.test(call.scope.toLowerCase())),
+    ).toBe(false);
+
+    // 预告句（两个引用组）同理：未定
+    const roadmapIds = result.records.filter((r) => r.sourceSentence === ROADMAP_SENTENCE).map((r) => r.claimCitationId).sort();
+    expect(roadmapIds).toEqual(["CT011-AC0", "CT012-AC0"]);
+    // 拆解失败：复合句退兜底；简单句本来就走兜底（9 句全部 fallback 计划）
     expect(result.telemetry.sentencesPlanned).toBe(9);
     expect(result.telemetry.fallbackSentencePlans).toBe(9);
     expect(result.telemetry.decompositionCalls).toBe(1); // 调用过但失败（failDecompose）
-    // 兜底记录照常核验（judge 收到的是去标记整句）
-    const c1 = byId.get("CT001-AC1")!;
-    expect(["SUPPORTED", "PARTIALLY_SUPPORTED", "UNSUPPORTED", "CONTRADICTED", "INSUFFICIENT_EVIDENCE"]).toContain(c1.verdict);
-    // 恢复正常拆解，为后续用例还原状态
-    await service.verifyClaims(projectId, { force: true });
+    expect(result.telemetry.unresolvedBindings).toBe(5);
+    // 简单句的绑定不受影响，照常核验（带逐字引文的矛盾仍然成立）
+    expect(byId.get("CT008-AC1")!.verdict).toBe("CONTRADICTED");
+    // 恢复正常拆解：未定记录被清掉，记录集合回到 11 条
+    const restored = await service.verifyClaims(projectId, { force: true });
+    expect(restored.records.some((r) => r.claimCitationId.endsWith("-AC0"))).toBe(false);
+    const persistedIds = (await service.listClaimRecords(projectId)).map((r) => r.claimCitationId).sort();
+    expect(persistedIds).toEqual(restored.records.map((r) => r.claimCitationId).sort());
+    expect(persistedIds).toHaveLength(11);
   });
 
   it("judge 模型故障 → 单条 failed（可重试），不拖垮其他条目", async () => {

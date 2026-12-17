@@ -36,6 +36,7 @@ import { buildLookupCoverage, providerDisplayName } from "./lookupCoverage.js";
 import { runRateLimitRecovery } from "./rateLimitRecovery.js";
 import { SoftwareReferenceResolver, type SoftwareResolverOptions } from "./softwareResolver.js";
 import { extractRepositoryRef, inferReferenceKind } from "./referenceKinds.js";
+import { isResourceAttribution } from "./resourceAttribution.js";
 import type { CitationSemanticMode } from "./semanticMode.js";
 import { REFERENCE_EXTRACTION_VERSION } from "../paper/ReferenceExtractor.js";
 import { extractJsonObject } from "../agents/outputParsing.js";
@@ -43,6 +44,7 @@ import {
   CLAIM_DECOMPOSITION_VERSION,
   DECOMPOSITION_BATCH_SIZE,
   buildDecompositionPrompt,
+  fallbackBindingFor,
   fallbackPlan,
   groupCalloutsBySentence,
   needsDecomposition,
@@ -81,6 +83,9 @@ export interface SemanticTelemetry {
   decompositionCacheHits: number;
   fallbackSentencePlans: number;
   sentencesPlanned: number;
+  /** v7：有证据但绑定未定、未作实质判断的记录数 / 资源出处引用跳过的记录数（均零模型调用） */
+  unresolvedBindings: number;
+  resourceAttributionSkipped: number;
 }
 
 /** metadata stage 的外部检索画像（性能诊断：谁被查了几次、花了多久） */
@@ -709,6 +714,8 @@ export class CitationIntegrityService {
       decompositionCacheHits: 0,
       fallbackSentencePlans: 0,
       sentencesPlanned: 0,
+      unresolvedBindings: 0,
+      resourceAttributionSkipped: 0,
     };
     const startedAtMs = Date.now();
     const sentenceGroups = groupCalloutsBySentence(callouts);
@@ -779,6 +786,10 @@ export class CitationIntegrityService {
     }
     const durationMs = Date.now() - startedAtMs;
 
+    // 规划变化（重新拆解 / 提取结果更新）后不再属于现行结论的记录（如上一轮的未定记录）
+    // 从当前算法版本里清掉，避免被当成现行结论读出
+    await this.pruneStaleClaimRecords(projectId, pending.map((claim) => claim.claimCitationId));
+
     const summary = summarizeSemantic(metadataRaw, records);
     await this.saveStage(projectId, {
       stage: "semantic",
@@ -826,15 +837,18 @@ export class CitationIntegrityService {
       return (metadata.canonical?.abstract ?? "").trim() !== "";
     };
     const decomposeTargets: SentenceCalloutGroup[] = [];
+    // 拆解不可用时的确定性绑定方式：简单句 / 句末标记 → 整句绑定；其余归属不清 → 未定
+    const deterministicPlan = (group: SentenceCalloutGroup): SentenceClaimPlan =>
+      fallbackPlan(group, fallbackBindingFor(group));
     for (const group of sentenceGroups) {
       // 句内所有引用组都无 judgeable 证据 → 不拆解（下游全组确定性短路）
       if (!sentenceHasJudgeableGroup(group, references, hasEvidence)) {
-        plans.set(group.sentenceKey, fallbackPlan(group));
+        plans.set(group.sentenceKey, deterministicPlan(group));
         telemetry.fallbackSentencePlans += 1;
         continue;
       }
       if (!needsDecomposition(group.sentence, group.groups.length)) {
-        plans.set(group.sentenceKey, fallbackPlan(group));
+        plans.set(group.sentenceKey, deterministicPlan(group));
         telemetry.fallbackSentencePlans += 1;
         continue;
       }
@@ -866,9 +880,9 @@ export class CitationIntegrityService {
 
     for (let index = 0; index < decomposeTargets.length; index += DECOMPOSITION_BATCH_SIZE) {
       if (telemetry.decompositionCalls >= MAX_DECOMPOSITION_CALLS) {
-        // 预算耗尽：剩余句子走确定性兜底（整句单论断），核验仍然完整
+        // 预算耗尽：剩余句子走确定性兜底（简单句整句绑定，复合句保留为未定）
         for (const group of decomposeTargets.slice(index)) {
-          plans.set(group.sentenceKey, fallbackPlan(group));
+          plans.set(group.sentenceKey, deterministicPlan(group));
           telemetry.fallbackSentencePlans += 1;
         }
         break;
@@ -900,7 +914,7 @@ export class CitationIntegrityService {
       for (const group of batch) {
         const claims = parseDecompositionSentence(outputs.get(group.sentenceKey), group);
         if (claims === null) {
-          plans.set(group.sentenceKey, fallbackPlan(group));
+          plans.set(group.sentenceKey, deterministicPlan(group));
           telemetry.fallbackSentencePlans += 1;
           continue;
         }
@@ -974,6 +988,40 @@ export class CitationIntegrityService {
       return skipped;
     }
 
+    // v7：资源出处引用——引用标识本文实验所用数据集 / 工具的来源。本文的采样、划分与
+    // 运行设定由本研究自证，不需要被引文献证明 → 语义核验跳过（零模型调用）。
+    // 只在「整组都是资源型 + 本文的使用 / 实验设定 + 没有对资源本身作陈述」时成立；
+    // 资源本身的真实性与相关性仍由 metadata 层核验
+    if (
+      isResourceAttribution({
+        claimText: claim.claimText,
+        references: claim.referenceIds.map((referenceId) => {
+          const record = metadataRecords.get(referenceId);
+          const entry = references.find((reference) => reference.referenceId === referenceId);
+          return {
+            kind: record?.kind ?? (entry !== undefined ? inferReferenceKind(entry) : undefined),
+            recordType: record?.canonical?.recordType,
+            title: record?.canonical?.title ?? entry?.title,
+          };
+        }),
+      })
+    ) {
+      const resource: ClaimCitationRecord = {
+        ...base,
+        verdict: "SKIPPED",
+        reason:
+          "引用用于标识本文实验所用数据 / 工具的来源；本文的采样、划分与运行设定由本研究自证，不需要被引文献证明（被引对象的真实性由书目核验负责）",
+        reasonCode: "OWN_EXPERIMENT_RESOURCE_CITATION",
+        evidence: [],
+        status: "skipped",
+        severity: deriveSeverityFor(claim, metadataRecords.get(claim.referenceIds[0]!)),
+        verifiedAt: this.now().toISOString(),
+      };
+      telemetry.resourceAttributionSkipped += 1;
+      await this.store.saveRecord(projectId, "claims", claim.claimCitationId, resource);
+      return resource;
+    }
+
     const fabric = claim.referenceIds.some(
       (referenceId) => metadataRecords.get(referenceId)?.probableFabrication ?? false,
     );
@@ -1022,6 +1070,42 @@ export class CitationIntegrityService {
       telemetry.skippedNoEvidence += 1;
       await this.store.saveRecord(projectId, "claims", claim.claimCitationId, record);
       return record;
+    }
+
+    // v7：绑定未定——有可判证据，但没有确定该引用组支撑哪条论断（拆解不可用，或模型
+    // 给的绑定在原文里站不住）。不作实质判断：拿整句去要求每一篇文献「支撑」只会
+    // 产出无锚点的 UNSUPPORTED。full → INSUFFICIENT_EVIDENCE（与 NO_EVIDENCE 用
+    // reasonCode 区分）；contradiction_only → SKIPPED。零模型调用
+    if (claim.binding?.method === "unresolved") {
+      const reason =
+        "引用标记与原子论断的对应关系无法确定（论断拆解不可用，或模型给出的绑定在原文里站不住）；保留出处整句，未作语义判断（不代表引用存在问题）";
+      const unresolved: ClaimCitationRecord =
+        mode === "contradiction_only"
+          ? {
+              ...base,
+              verdict: "SKIPPED",
+              reason: `${reason}，矛盾检查跳过`,
+              reasonCode: "CITATION_BINDING_UNRESOLVED",
+              evidence: [],
+              status: "skipped",
+              severity: deriveSeverityFor(claim, metadataRecords.get(claim.referenceIds[0]!)),
+              claimSupported: false,
+              verifiedAt: this.now().toISOString(),
+            }
+          : {
+              ...base,
+              verdict: "INSUFFICIENT_EVIDENCE",
+              reason,
+              reasonCode: "CITATION_BINDING_UNRESOLVED",
+              evidence: [],
+              status: "verified",
+              severity: deriveSeverityFor(claim, metadataRecords.get(claim.referenceIds[0]!)),
+              claimSupported: false,
+              verifiedAt: this.now().toISOString(),
+            };
+      telemetry.unresolvedBindings += 1;
+      await this.store.saveRecord(projectId, "claims", claim.claimCitationId, unresolved);
+      return unresolved;
     }
 
     const prompt = buildJudgePrompt(
@@ -1127,6 +1211,26 @@ export class CitationIntegrityService {
       }
     }
     return records;
+  }
+
+  /**
+   * 当前算法版本里已不属于本次规划的 claim 记录（派生缓存，不是用户数据）：删除。
+   * 旧算法版本的记录保持原样（不读出，也不删）。
+   */
+  private async pruneStaleClaimRecords(projectId: string, liveIds: string[]): Promise<number> {
+    const live = new Set(liveIds);
+    let removed = 0;
+    for (const id of await this.store.listRecordIds(projectId, "claims")) {
+      if (live.has(id)) {
+        continue;
+      }
+      const record = await this.store.loadRecord<ClaimCitationRecord>(projectId, "claims", id);
+      if (record !== null && record.semanticVersion === SEMANTIC_VERIFICATION_VERSION) {
+        await this.store.deleteRecord(projectId, "claims", id);
+        removed += 1;
+      }
+    }
+    return removed;
   }
 
   /** Citation Integrity 总报告（metadata + semantic + Quality Gate 输入） */

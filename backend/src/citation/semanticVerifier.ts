@@ -39,12 +39,14 @@ import { AgentRunFailedError } from "../errors.js";
 import { fingerprintJson } from "../util/hash.js";
 import { CITATION_INTENT_GUIDANCE, classifyCitationIntent, isOwnResultClaim, type CitationIntent, type CitationRelevance } from "./citationIntent.js";
 import {
+  type ClaimBinding,
   type ClaimCitationRecord,
   type ClaimPriority,
   type ClaimSupportVerdict,
   type CitationCallout,
   type CitationVerificationRecord,
   type EvidenceRecord,
+  type InsufficientReasonCode,
   type ReferenceEntry,
 } from "./integrity.js";
 import type { CitationSemanticMode } from "./semanticMode.js";
@@ -66,8 +68,12 @@ const GROUP_EVIDENCE_MEMBER_LIMIT = 6;
  *     口径全部变化，旧版本记录视为过期缓存，不再读出。
  * v5：绑定语义收紧——预告性/组织性论断（拆解 markers 为空）不再继承句内
  *     引用组（model 计划严格绑定；fallback 计划保持全组兜底）。
+ * v7：绑定正确性——记录带结构化绑定状态 binding（model / sentence / unresolved）；
+ *     拆解不可用或模型绑定站不住的引用组保留为「未定」记录（-AC0），不产生实质判断；
+ *     资源出处引用（本文实验所用数据 / 工具的来源）语义核验跳过。
+ *     记录 id / 指纹随之变化，旧版本记录视为过期缓存。
  */
-export const SEMANTIC_VERIFICATION_VERSION = 6;
+export const SEMANTIC_VERIFICATION_VERSION = 7;
 
 export interface ClaimJudgeOutput {
   verdict: ClaimSupportVerdict;
@@ -101,13 +107,17 @@ export function buildClaimRecords(
         .map((citationId) => calloutById.get(citationId))
         .filter((callout): callout is CitationCallout => callout !== undefined);
       if (boundCallouts.length === 0) {
-        if (plan.method === "fallback") {
-          continue; // 防御：fallback 单论断本应绑定全部组，空 = 组内无 resolved 成员
-        }
-        // model 计划严格绑定：空绑定 = 拆解判定该论断（预告性/组织性表述）
-        // 不需要引用支撑——不生成核验记录，绝不把结构自述错当被引论断
+        // 空绑定 = 该论断不需要引用支撑（预告性/组织性表述，或归属不明）——
+        // 不生成核验记录，绝不把结构自述错当被引论断
         continue;
       }
+      // 绑定状态：未定论断 > 模型绑定（带被剔除的标记）> 整句绑定（fallback）
+      const binding: ClaimBinding =
+        claim.binding === "unresolved"
+          ? { method: "unresolved" }
+          : claim.rejectedCitationIds !== undefined && claim.rejectedCitationIds.length > 0
+            ? { method: "model", rejectedCitationIds: claim.rejectedCitationIds }
+            : { method: plan.method === "model" ? "model" : "sentence" };
       for (const callout of boundCallouts) {
         const members = callout.references
           .filter(
@@ -137,6 +147,7 @@ export function buildClaimRecords(
           claimIndex: claim.claimIndex,
           claimText: claim.claimText,
           citationIntent: classifyCitationIntent(claim.claimText),
+          binding,
           sourceSentence: group.sentence,
           sectionId: callout.sectionId,
           page: callout.page,
@@ -403,6 +414,11 @@ export interface SemanticSummary {
   groupShape: { single: number; group: number };
   /** 去重后的原子论断条数（同句多条记录共享论断时只计一次） */
   atomicClaims: number;
+  /** 绑定状态（v7）：model = 拆解模型绑定并经原文位置校验；sentence = 整句绑定；
+   *  unresolved = 归属不清，未作实质判断；legacy = 旧版本记录（没有绑定状态） */
+  binding: { model: number; sentence: number; unresolved: number; legacy: number };
+  /** 结构化原因计数（INSUFFICIENT_EVIDENCE / SKIPPED / failed 的记录） */
+  byReasonCode: Partial<Record<InsufficientReasonCode, number>>;
   /** Quality Gate 硬规则输入 */
   gate: {
     probableFabricated: number;
@@ -427,6 +443,8 @@ export function summarizeSemantic(
     NO_CONTRADICTION_DETECTED: 0,
   };
   const bySeverity = { critical: 0, major: 0, minor: 0, info: 0 };
+  const byReasonCode: Partial<Record<InsufficientReasonCode, number>> = {};
+  const binding = { model: 0, sentence: 0, unresolved: 0, legacy: 0 };
   const fabrications = new Set(
     metadataRecords.filter((record) => record.probableFabrication).map((r) => r.referenceId),
   );
@@ -454,6 +472,10 @@ export function summarizeSemantic(
   for (const claim of claims) {
     byVerdict[claim.verdict] += 1;
     bySeverity[claim.severity] += 1;
+    binding[claim.binding?.method ?? "legacy"] += 1;
+    if (claim.reasonCode !== undefined) {
+      byReasonCode[claim.reasonCode] = (byReasonCode[claim.reasonCode] ?? 0) + 1;
+    }
     if ((claim.referenceIds?.length ?? 1) > 1) {
       group += 1;
     } else {
@@ -493,6 +515,8 @@ export function summarizeSemantic(
     pending,
     groupShape: { single, group },
     atomicClaims: claimKeys.size,
+    binding,
+    byReasonCode,
     gate: {
       probableFabricated: fabrications.size,
       notFoundObligatory,

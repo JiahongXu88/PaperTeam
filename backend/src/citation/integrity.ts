@@ -65,8 +65,19 @@ export interface CitationCallout {
   page: number;
   sectionId: string;
   chunkId: string;
-  /** 含引用标记的句子 */
+  /** 含引用标记的句子（v6 起：所在段落内前后句末标点之间的文本；超长时是以标记为中心的窗口） */
   sentence: string;
+  /** chunk.text 内标记的字符区间 [markerStart, markerEnd)；v6 前的旧提取结果没有 */
+  markerStart?: number;
+  markerEnd?: number;
+  /** 标记在 sentence（折叠空白后）里的起始下标；旧提取结果没有（按出现顺序查找） */
+  markerOffset?: number;
+  /** 生成 sentence 的原文窗口（chunk.text 内，左闭右开；截断时等于窗口而非整句） */
+  sentenceStart?: number;
+  sentenceEnd?: number;
+  /** 原句超过长度上限，sentence 是截取的窗口 */
+  sentenceTruncated?: true;
+  /** 句子之外的前文 / 后文 */
   contextBefore?: string;
   contextAfter?: string;
 }
@@ -299,15 +310,6 @@ export type ClaimCitationStatus = "pending" | "verified" | "skipped" | "failed";
 
 /**
  * 证据不足 / 跳过的结构化原因（有限枚举，UI 可按类别解释；不做自由文本归因）：
- *   NO_EVIDENCE          只获取到书目 metadata，没有摘要/正文/仓库描述等可判证据
- *   ABSTRACT_ONLY        只有 abstract（或 repository 描述）级证据，claim 超出其支持范围
- *   FULLTEXT_UNAVAILABLE 全文无法获取（预留：fulltext 证据链路）
- *   PROVIDER_ERROR       模型 / 检索 provider 查询失败
- *   REFERENCE_UNVERIFIED 文献真实性未确立（NOT_FOUND/PROVIDER_ERROR 等），语义核验跳过
- *   LOW_RELEVANCE        现有证据与 claim 相关性不足（预留：相关性打分）
- */
-/**
- * 证据不足 / 跳过的结构化原因（有限枚举，UI 可按类别解释；不做自由文本归因）：
  *   NO_EVIDENCE            只获取到书目 metadata，没有摘要/正文/仓库描述等可判证据
  *   ABSTRACT_ONLY          只有 abstract（或 repository 描述）级证据，claim 超出其支持范围
  *   FULLTEXT_UNAVAILABLE   全文无法获取（预留：fulltext 证据链路）
@@ -316,6 +318,11 @@ export type ClaimCitationStatus = "pending" | "verified" | "skipped" | "failed";
  *   LOW_RELEVANCE          现有证据与 claim 相关性不足（预留：相关性打分）
  *   UNQUOTED_CONTRADICTION judge 判 CONTRADICTED 但引不出逐字反向引文——矛盾结论
  *                          不可采信，确定性降级为 INSUFFICIENT_EVIDENCE
+ *   CITATION_BINDING_UNRESOLVED 引用标记与原子论断的对应关系无法确定（拆解不可用，或
+ *                          模型给的绑定在原文里站不住）。有证据但不知道核对哪条论断，
+ *                          不作实质判断；与 NO_EVIDENCE（没有证据）是两回事
+ *   OWN_EXPERIMENT_RESOURCE_CITATION 资源出处引用：引用标识本文实验所用数据 / 工具的
+ *                          来源，本文的采样、划分与运行设定由本研究自证，语义核验跳过
  */
 export type InsufficientReasonCode =
   | "NO_EVIDENCE"
@@ -324,7 +331,21 @@ export type InsufficientReasonCode =
   | "PROVIDER_ERROR"
   | "REFERENCE_UNVERIFIED"
   | "LOW_RELEVANCE"
-  | "UNQUOTED_CONTRADICTION";
+  | "UNQUOTED_CONTRADICTION"
+  | "CITATION_BINDING_UNRESOLVED"
+  | "OWN_EXPERIMENT_RESOURCE_CITATION";
+
+/**
+ * 论断与引用组的对应关系是怎么建立的（v7 起写入记录；旧记录缺省）。
+ *   model       拆解模型给出、并经原文位置校验的绑定（被剔除的标记记在 rejectedCitationIds）
+ *   sentence    整句绑定：简单句，或句末标记支撑整句
+ *   unresolved  归属不清：保留了引用的出处（整句），但没有确定它支撑哪条论断，未作实质判断
+ */
+export interface ClaimBinding {
+  method: "model" | "sentence" | "unresolved";
+  /** model：校验时被剔除的标记（不在该论断的原文片段附近） */
+  rejectedCitationIds?: string[];
+}
 
 /**
  * 一条 (atomic claim, citation group) 语义核验记录。
@@ -366,6 +387,8 @@ export interface ClaimCitationRecord {
   reason?: string;
   /** INSUFFICIENT_EVIDENCE / SKIPPED / failed 的结构化原因（有限枚举） */
   reasonCode?: InsufficientReasonCode;
+  /** 论断与引用组的对应关系是怎么建立的（v7 起；旧记录缺省） */
+  binding?: ClaimBinding;
   evidence: EvidenceRecord[];
   /** 组内被排除出证据的成员（真实性未确立 / 无摘要），追溯用 */
   excludedReferenceIds?: string[];
