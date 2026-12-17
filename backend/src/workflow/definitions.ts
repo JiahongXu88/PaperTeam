@@ -260,7 +260,7 @@ import { FullPaperReviewService } from "../paper/FullPaperReviewService.js";
 import { groundFindings } from "../paper/findingGrounding.js";
 import { buildTextCoverage, capabilityBoundary, REVIEW_NOT_EVALUATED } from "../paper/reviewCoverage.js";
 import { buildPriorityView } from "../review/priorityView.js";
-import { assessFindings } from "../review/findingEpistemic.js";
+import { assessFindings, summarizeFindings } from "../review/findingEpistemic.js";
 import { SectionReviewScheduler, type SectionReviewJob } from "../paper/SectionReviewScheduler.js";
 import { readFindings, type FindingCategory, type FindingSeverity } from "../review/finding.js";
 import { aggregateReviews, type AcademicScoreBasis, type ReviewSummary } from "../review/ReviewAggregator.js";
@@ -10527,8 +10527,14 @@ function reviewAggregateStage(services: WorkflowServices): StageSpec {
       const document = await services.paper.store.loadDocument(ctx.projectId);
       const grounded = groundFindings(findings, document, { withClusters: true });
       // 待视觉核查守卫（零模型）：只依据 PDF 文本层对版式 / 公式 / 图表呈现效果作出的判断打标签——
-      // 审稿没有看渲染后的页面，这类结论未经确认；只加字段，severity / category 不变，条目不删
+      // 审稿没有看渲染后的页面，这类结论未经确认；只加字段，severity / category 不变，条目不删。
+      // 审稿方自己声明「局部无法验证」的意见同时带 selfDeclaredUnverifiable（与定位状态无关）
       findings = assessFindings(grounded.findings);
+      // 结论状态汇总：三类未经确认的意见状态各多少条（逐条标记的计数；报告自含，消费方不必重算）
+      const assessment = summarizeFindings(findings);
+      // 逐条语义记录随报告落盘（机器可读；off 轮不带——历史遗留记录不混入本轮，与 semantic 汇总同一口径）
+      const citationClaims =
+        citationSemanticMode === "off" ? undefined : await services.paper.citationIntegrity.listClaimRecords(ctx.projectId);
 
       // 正文覆盖清单：按字符记账（reviewed + skipped + failed = total），未审阅章节逐条列原因
       const textCoverage = buildTextCoverage({
@@ -10612,6 +10618,8 @@ function reviewAggregateStage(services: WorkflowServices): StageSpec {
             notEvaluated: [...REVIEW_NOT_EVALUATED],
             capabilityBoundary: capabilityBoundary(citationSemanticMode),
           },
+          // 结论状态汇总（待视觉核查 / 审稿方声明局部无法验证 / 证据缺口；逐条标记的计数）
+          assessment,
           // 同根因聚类概况（findings 全量保留；duplicateOf 见各条 finding）
           clusters: {
             total: grounded.clusters.length,
@@ -10622,7 +10630,7 @@ function reviewAggregateStage(services: WorkflowServices): StageSpec {
           metadataByStatus: integrity.metadataByStatus,
           ...(citationSemanticMode === "off"
             ? {}
-            : { semantic: integrity.semantic }),
+            : { semantic: integrity.semantic, citationClaims }),
           probableFabrications: integrity.probableFabrications,
           auditLayers: citationAuditLayers,
         },

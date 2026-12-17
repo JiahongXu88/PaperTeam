@@ -75,6 +75,7 @@ const completedRun: WorkflowRunView = {
 const FORMULA_MESSAGE = "式(2)排版错乱：分子与分母被拆到两行，读者只能推测它的定义。";
 const NOTATION_MESSAGE = "数据集名称在本节写作 LaTeX 形式「K^{3}-Set」，其他章节写作「K3-Set」，排版不统一。";
 const PLAIN_MESSAGE = "缺少与基线方法的比较";
+const DECLARED_MESSAGE = "附录里是否给出了失败案例的完整结果？【局部无法验证】";
 
 const report: ExistingReviewReportView = {
   schemaVersion: 1,
@@ -86,9 +87,9 @@ const report: ExistingReviewReportView = {
   review: {
     sectionsReviewed: 2,
     sectionsTotal: 2,
-    findingsTotal: 3,
-    bySeverity: { critical: 0, major: 2, minor: 1, info: 0 },
-    byCategory: { style: 2, academic: 1 },
+    findingsTotal: 4,
+    bySeverity: { critical: 0, major: 2, minor: 2, info: 0 },
+    byCategory: { style: 2, academic: 2 },
     coverage: {
       reviewableSections: 2,
       reviewed: 2,
@@ -143,7 +144,20 @@ const report: ExistingReviewReportView = {
       message: PLAIN_MESSAGE,
       status: "open",
       source: "section-review",
+      evidenceGap: "缺少低召回场景下的对照实验",
       grounding: { quoteLocated: false, pages: [], reportedPage: 2, location: "section-level", pageSource: "none", pageCorrected: false },
+    },
+    {
+      findingId: "f-declared",
+      category: "academic",
+      severity: "minor",
+      sectionId: "SEC02",
+      page: 3,
+      message: DECLARED_MESSAGE,
+      status: "open",
+      source: "section-review",
+      selfDeclaredUnverifiable: true,
+      grounding: { quoteLocated: false, pages: [], reportedPage: 3, location: "section-level", pageSource: "none", pageCorrected: false },
     },
   ],
 };
@@ -190,6 +204,46 @@ describe("ReviewPanel 待视觉核查标签", () => {
     const plain = cardOf("f-plain");
     expect(plain).not.toHaveTextContent("待视觉核查");
     expect(plain).not.toHaveAttribute("data-visual-check-pending");
-    expect(within(reportBlock).getByText(/共 3 条/)).toBeInTheDocument();
+    expect(within(reportBlock).getByText(/共 4 条/)).toBeInTheDocument();
+  });
+
+  it("审稿方声明局部无法验证的意见带标签（不降级）；摘要列出各类未经确认意见的条数", async () => {
+    renderReport();
+    const reportBlock = await screen.findByTestId("review-report");
+    const declared = cardOf("f-declared");
+    expect(declared).toHaveTextContent(DECLARED_MESSAGE);
+    expect(declared).toHaveTextContent("审稿方声明局部无法验证（待核对");
+    // 不是版式判断：不带待视觉核查标签；严重度徽标照常
+    expect(declared).not.toHaveAttribute("data-visual-check-pending");
+    expect(within(declared).getByText("次要")).toBeInTheDocument();
+    // 汇总：待视觉核查 / 声明未能核验 / 证据缺口 分开计数，写明未经确认
+    const note = within(reportBlock).getByTestId("review-assessment-note");
+    expect(note).toHaveTextContent("待视觉核查 2 条（主要 1 / 次要 1）");
+    expect(note).toHaveTextContent("审稿方声明局部无法验证 1 条");
+    expect(note).toHaveTextContent("带证据缺口说明 1 条");
+    expect(note).toHaveTextContent("未经确认的意见状态，不是已确认的论文问题");
+    // 与版式无关、也没有声明的意见不带任何标签
+    expect(cardOf("f-plain")).not.toHaveTextContent("声明局部无法验证");
+  });
+
+  it("模型填写的证据缺口在卡片上可见（此前只在结构化 JSON 里）", async () => {
+    renderReport();
+    await screen.findByTestId("review-report");
+    const gap = within(cardOf("f-plain")).getByTestId("finding-evidence-gap");
+    expect(gap).toHaveTextContent("证据缺口");
+    expect(gap).toHaveTextContent("缺少低召回场景下的对照实验");
+    expect(within(cardOf("f-declared")).queryByTestId("finding-evidence-gap")).not.toBeInTheDocument();
+  });
+
+  it("没有任何未确认状态的旧报告不显示汇总行", async () => {
+    const clean: ExistingReviewReportView = {
+      ...report,
+      review: { ...report.review, findingsTotal: 1, bySeverity: { critical: 0, major: 1, minor: 0, info: 0 }, byCategory: { academic: 1 } },
+      findings: [{ ...report.findings[2]!, evidenceGap: undefined }],
+    };
+    vi.mocked(paperApi.getPaperReviewReport).mockResolvedValue(clean);
+    renderWithProviders(<ReviewPanel projectId="p-epistemic01" onOpenTab={() => {}} />);
+    await screen.findByTestId("review-report");
+    expect(screen.queryByTestId("review-assessment-note")).not.toBeInTheDocument();
   });
 });

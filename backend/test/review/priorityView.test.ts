@@ -153,3 +153,74 @@ describe("待视觉核查的条目（文本层审稿对版式 / 渲染的判断�
     expect("evidenceGap" in view.items[1]!).toBe(false);
   });
 });
+
+describe("审稿方自己声明未能核验的条目（「局部无法验证」/「无法核验」）", () => {
+  it("条目带标记；排序不变（不降级、不让位）；未声明的条目不加字段", () => {
+    const declared = finding({
+      findingId: "f-declared-001",
+      category: "academic",
+      severity: "major",
+      message: "附录里是否给出了失败案例的完整结果？【局部无法验证】",
+    });
+    const plain = finding({ findingId: "f-declared-002", category: "academic", severity: "major", message: "摘要声称的适用范围超出实验覆盖。" });
+    const view = buildPriorityView([plain, declared], 10);
+    expect(view.items.map((i) => i.findingId)).toEqual(["f-declared-001", "f-declared-002"]);
+    expect(view.items[0]!.selfDeclaredUnverifiable).toBe(true);
+    expect(view.items[0]!.severity).toBe("major");
+    expect("selfDeclaredUnverifiable" in view.items[1]!).toBe(false);
+    expect(view.poolSize).toBe(2);
+  });
+});
+
+describe("中文近重复：按字二元组分词（只按空白切时整句只有一个 token，一字之差判不出近重复）", () => {
+  const frame = "实验只在一个合成数据集上运行，缺少与朴素基线的耗时";
+
+  it("措辞只差一两个字的两条意见折叠；保留 severity 更高者；折叠数如实登记", () => {
+    const first = finding({ findingId: "f-cjk-001", category: "academic", severity: "minor", message: `${frame}对比` });
+    const second = finding({ findingId: "f-cjk-002", category: "academic", severity: "major", message: `${frame}比较` });
+    const view = buildPriorityView([first, second], 10);
+    expect(view.items).toHaveLength(1);
+    expect(view.items[0]!.findingId).toBe("f-cjk-002");
+    expect(view.dedupCollapsed).toBe(1);
+    expect(view.poolSize).toBe(1);
+  });
+
+  it("只差对象引用（编号 / 数值 / 方法名）的不是同一条意见：不折叠", () => {
+    const pairs: Array<[string, string]> = [
+      ["算法 2 的终止条件没有说明，循环可能在空输入上不结束", "算法 5 的终止条件没有说明，循环可能在空输入上不结束"],
+      ["表 3 的均值与正文相差 0.4，需要对齐", "表 3 的均值与正文相差 0.7，需要对齐"],
+      ["缺少与 SORT 基线的耗时对比，无法判断加速比", "缺少与 NAIVE 基线的耗时对比，无法判断加速比"],
+    ];
+    for (const [first, second] of pairs) {
+      const view = buildPriorityView(
+        [
+          finding({ category: "academic", severity: "minor", message: first }),
+          finding({ category: "academic", severity: "minor", message: second }),
+        ],
+        10,
+      );
+      expect(view.items, first).toHaveLength(2);
+      expect(view.dedupCollapsed, first).toBe(0);
+    }
+  });
+
+  it("意思相近但措辞不同（改写）不折叠；纯西文文本沿用原口径（token Jaccard）", () => {
+    const paraphrase = buildPriorityView(
+      [
+        finding({ category: "academic", message: "实验只在一个合成数据集上运行，缺少与朴素基线的耗时对比" }),
+        finding({ category: "academic", message: "验证仅基于单一人造数据，也没有报告运行开销" }),
+      ],
+      10,
+    );
+    expect(paraphrase.items).toHaveLength(2);
+    // 纯西文：与按空白分词时完全一致——差一个普通词、Jaccard ≥ 0.8 仍然折叠
+    const english = buildPriorityView(
+      [
+        finding({ category: "academic", message: "The ablation study does not include a comparison with the naive baseline method." }),
+        finding({ category: "academic", message: "The ablation study does not provide a comparison with the naive baseline method." }),
+      ],
+      10,
+    );
+    expect(english.dedupCollapsed).toBe(1);
+  });
+});

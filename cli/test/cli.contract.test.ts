@@ -132,6 +132,8 @@ async function advanceRun(run: MockRun): Promise<void> {
         notEvaluated: ["visual-content"],
         capabilityBoundary: { citationSemanticVerification: "off", researchEvidenceConnected: false, visualContentEvaluated: false },
       },
+      // 结论状态汇总（与逐条标记同一来源；additive——旧报告没有）
+      assessment: { visualCheckPending: 2, visualCheckPendingBySeverity: { critical: 0, major: 1, minor: 1, info: 0 }, selfDeclaredUnverifiable: 1, evidenceGap: 1 },
     },
     citationIntegrity: {},
     findings: [],
@@ -349,6 +351,40 @@ describe("review 状态机与输出契约", () => {
     expect(coverage["textCoverage"]).toEqual({ totalTextChars: 9000, reviewedChars: 9000, skippedChars: 0, failedChars: 0, unreviewed: [] });
     expect(coverage["notEvaluated"]).toContain("visual-content");
     expect(coverage["capabilityBoundary"]).toEqual({ citationSemanticVerification: "off", researchEvidenceConnected: false, visualContentEvaluated: false });
+    // 结论状态汇总原样透出（CLI 不改数字）：CLI 结果里的 review.assessment 与落盘 JSON 里的一致
+    const cliReview = (parsed["report"] as Record<string, unknown>)["review"] as Record<string, unknown>;
+    expect(cliReview).toMatchObject({
+      findingsTotal: 2,
+      assessment: { visualCheckPending: 2, visualCheckPendingBySeverity: { critical: 0, major: 1, minor: 1, info: 0 }, selfDeclaredUnverifiable: 1, evidenceGap: 1 },
+    });
+    expect(cliReview["assessment"]).toEqual((reportJson["review"] as Record<string, unknown>)["assessment"]);
+  });
+
+  it("报告没有 assessment（守卫上线前的旧报告）→ CLI 结果的 review 里不出现该字段（不捏造）", async () => {
+    // 先正常跑一次拿到 run / project，再把该 run 的报告换成旧格式（review 里没有 assessment）
+    const seeded = JSON.parse(
+      (await runCli(["review", pdfPath, "--out", join(workDir, "legacy-seed"), "--wait", "--json", ...BASE()])).stdout,
+    ) as Record<string, unknown>;
+    const stored = state.reports.get(seeded["runId"] as string)!;
+    const { assessment: _drop, ...legacyReview } = stored["review"] as Record<string, unknown>;
+    void _drop;
+    stored["review"] = legacyReview;
+    const result = await runCli([
+      "review",
+      "export",
+      "--project",
+      seeded["projectId"] as string,
+      "--run",
+      seeded["runId"] as string,
+      "--out",
+      join(workDir, "legacy-assessment"),
+      "--json",
+      ...BASE(),
+    ]);
+    expect(result.exitCode).toBe(0);
+    const review = (JSON.parse(result.stdout) as Record<string, unknown>)["report"] as Record<string, unknown>;
+    expect((review["review"] as Record<string, unknown>)["findingsTotal"]).toBe(2);
+    expect("assessment" in (review["review"] as Record<string, unknown>)).toBe(false);
   });
 
   it("导出幂等：同 run 再导出（review export）→ 不覆盖、退出 0", async () => {

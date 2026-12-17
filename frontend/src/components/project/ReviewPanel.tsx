@@ -17,6 +17,7 @@ import {
   SEVERITY_STYLES,
   STYLE_POLICY_OPTIONS,
   stageLabel,
+  selfDeclaredLabels,
   statusStyleOf,
   visualCheckLabels,
 } from "../common/status.js";
@@ -151,6 +152,8 @@ function findingLabels(finding: ReviewFindingView): string[] {
   }
   // 待视觉核查：文本层审稿对版式 / 公式 / 图表呈现效果的判断，未经确认（只加标签，不改问题本身）
   labels.push(...visualCheckLabels(finding));
+  // 审稿方声明局部无法验证：以疑问形式提出、未经核验的意见（与定位状态无关；只加标签，不降级）
+  labels.push(...selfDeclaredLabels(finding));
   if (finding.artifactSuspect === true) {
     labels.push(`疑似版面残留（${ARTIFACT_REASON_LABELS[finding.artifactSuspectReason ?? ""] ?? "页眉 / 页脚"}残留，需对照 PDF 复核）`);
   }
@@ -193,6 +196,39 @@ function TextCoverageSummary({ coverage }: { coverage: ReviewCoverageView | unde
       未评估：{notEvaluated.join("、")}
       {boundary.length > 0 ? ` · ${boundary.join(" · ")}` : ""}
       {" · "}章节计数与解析质量不等于文本覆盖
+    </p>
+  );
+}
+
+/**
+ * 结论状态（与后端 Markdown 报告的「结论状态」同一口径，从逐条标记统计——旧报告没有标记时不显示）：
+ * 待视觉核查 / 审稿方声明局部无法验证 / 证据缺口各多少条。三类都是未经确认的意见状态，不是已确认的论文问题。
+ */
+function AssessmentSummary({ findings }: { findings: ReviewFindingView[] }) {
+  const visualPending = findings.filter((finding) => finding.visualCheckPending === true);
+  const parts: string[] = [];
+  if (visualPending.length > 0) {
+    const bySeverity = SEVERITY_ORDER.filter((key) => visualPending.some((finding) => finding.severity === key)).map(
+      (key) => `${statusStyleOf(SEVERITY_STYLES, key).label} ${visualPending.filter((finding) => finding.severity === key).length}`,
+    );
+    parts.push(`待视觉核查 ${visualPending.length} 条（${bySeverity.join(" / ")}）`);
+  }
+  const declared = findings.filter((finding) => finding.selfDeclaredUnverifiable === true).length;
+  if (declared > 0) {
+    parts.push(`审稿方声明局部无法验证 ${declared} 条（待核对）`);
+  }
+  const gaps = findings.filter((finding) => (finding.evidenceGap ?? "") !== "").length;
+  if (gaps > 0) {
+    parts.push(`带证据缺口说明 ${gaps} 条`);
+  }
+  if (parts.length === 0) {
+    return null;
+  }
+  return (
+    <p className="faint review-text-coverage" data-testid="review-assessment-note">
+      {"结论状态："}
+      {parts.join(" · ")}
+      {" · 以上均为未经确认的意见状态，不是已确认的论文问题"}
     </p>
   );
 }
@@ -762,6 +798,8 @@ function ReportBlock({
 
       <TextCoverageSummary coverage={review.coverage} />
 
+      <AssessmentSummary findings={findings} />
+
       {findings.length > 0 ? (
         <>
           <div className="review-toolbar">
@@ -906,6 +944,12 @@ function FindingCard({
           <div className="finding-suggestion">
             <span className="finding-suggestion-label">建议</span>
             <span>{finding.suggestion}</span>
+          </div>
+        ) : null}
+        {finding.evidenceGap !== undefined && finding.evidenceGap !== "" ? (
+          <div className="finding-suggestion" data-testid="finding-evidence-gap">
+            <span className="finding-suggestion-label">证据缺口</span>
+            <span>{finding.evidenceGap}</span>
           </div>
         ) : null}
         {members.length > 0 ? (

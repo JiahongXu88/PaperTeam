@@ -148,6 +148,13 @@ export interface ReviewFinding {
   /** 判定依据（哪些确定性信号触发） */
   visualCheckBasis?: FindingVisualCheckSignal[];
   /**
+   * 审稿方自己声明未能核验（additive 可选；见 review/findingEpistemic.ts）：message 带审稿指令
+   * 要求的显式标注（「局部无法验证」/「无法核验」/ INSUFFICIENT_EVIDENCE）——判断所需的材料
+   * 不在审稿上下文里，这条意见以疑问形式提出，不是已确认的缺陷。只是标签：severity / category
+   * 原样保留，条目不删。
+   */
+  selfDeclaredUnverifiable?: boolean;
+  /**
    * 同根因簇（additive 可选）：root 与成员都带 clusterId（cluster-<root findingId>）；
    * 成员另有 duplicateOf 指向簇内最早的一条，root 带 clusterSize。每条 finding 都保留。
    */
@@ -363,6 +370,10 @@ function stripInvalidGroundingFields(record: Record<string, unknown>, finding: R
       !visualBasis.every((signal) => isOneOf(FINDING_VISUAL_CHECK_SIGNALS, signal)))
   ) {
     invalid.push("visualCheckBasis");
+  }
+  // 审稿方声明未能核验的标记：不是布尔 → 只丢弃该标签
+  if (record["selfDeclaredUnverifiable"] !== undefined && typeof record["selfDeclaredUnverifiable"] !== "boolean") {
+    invalid.push("selfDeclaredUnverifiable");
   }
   for (const key of ["clusterId", "duplicateOf"]) {
     if (record[key] !== undefined && (typeof record[key] !== "string" || record[key] === "")) {

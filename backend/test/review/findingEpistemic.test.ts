@@ -12,7 +12,7 @@
 import { describe, expect, it } from "vitest";
 
 import { createFinding, readFinding, type ReviewFinding } from "../../src/review/finding.js";
-import { assessFinding, assessFindings, visualCheckNote } from "../../src/review/findingEpistemic.js";
+import { assessFinding, assessFindings, guardExistingReview, summarizeFindings, visualCheckNote } from "../../src/review/findingEpistemic.js";
 
 const NOW = "2026-12-17T00:00:00.000Z";
 let seq = 0;
@@ -147,5 +147,93 @@ describe("assessFindings：逐条标注（只加字段，不改 severity / categ
     expect(badFlag!.visualCheckBasis).toBeUndefined();
     const legacy = finding("术语没有定义。");
     expect(readFinding(legacy)).toEqual(legacy);
+  });
+});
+
+describe("审稿方自己声明未能核验的意见（「局部无法验证」/「无法核验」）", () => {
+  it("指令要求显式标注的措辞 → selfDeclaredUnverifiable；普通行文里的「无法判断」、作者决策标记不算", () => {
+    const declared = [
+      "后文是否给出了这项对比的置信区间？【局部无法验证】",
+      "被引文献的具体内容在本上下文中无法核验。",
+      "按现有材料不足以判断该增益是否显著：INSUFFICIENT_EVIDENCE，缺少区间估计。",
+    ];
+    for (const message of declared) {
+      const flagged = assessFindings([finding(message, { category: "academic", severity: "minor" })])[0]!;
+      expect(flagged.selfDeclaredUnverifiable, message).toBe(true);
+      // 只是声明「未能核验」，不是版式判断
+      expect(flagged.visualCheckPending, message).toBeUndefined();
+    }
+    const notDeclared = [
+      "读者因此无法判断验证范围是如何选定的。",
+      "最终表述需作者决定（AUTHOR_DECISION_REQUIRED）。",
+      "术语在首次出现时没有定义。",
+    ];
+    for (const message of notDeclared) {
+      expect(assessFindings([finding(message, { category: "academic", severity: "minor" })])[0]!.selfDeclaredUnverifiable, message).toBeUndefined();
+    }
+  });
+
+  it("同一条意见可以既声明未能核验、又是版式判断（两个标签各自独立）", () => {
+    const both = assessFindings([finding("图注说虚线表示历史回传，但这里只有图中文字的抽取结果，无法核验图形本身是否含虚线。")])[0]!;
+    expect(both.visualCheckPending).toBe(true);
+    expect(both.selfDeclaredUnverifiable).toBe(true);
+  });
+
+  it("汇总：待视觉核查 / 声明未能核验 / 证据缺口 三类分开计数（严重度是模型自评，原样统计）", () => {
+    const summary = summarizeFindings(
+      assessFindings([
+        finding("式(2)排版错乱：分子与分母被拆到两行。", { severity: "major", claimText: "r_{ij} = max(1, b_{ij})" }),
+        finding("后文是否给出了区间估计？【局部无法验证】", { category: "academic", severity: "minor" }),
+        finding("摘要声称的适用范围超出实验覆盖。", { category: "academic", severity: "major", evidenceGap: "缺少低召回场景下的对照实验" }),
+        finding("术语没有定义。", { severity: "info" }),
+      ]),
+    );
+    expect(summary).toEqual({
+      visualCheckPending: 1,
+      visualCheckPendingBySeverity: { critical: 0, major: 1, minor: 0, info: 0 },
+      selfDeclaredUnverifiable: 1,
+      evidenceGap: 1,
+    });
+    // 没有任何标记 / 缺口：全零（与「旧报告未统计」区分开靠字段是否存在）
+    expect(summarizeFindings([finding("术语没有定义。")])).toEqual({
+      visualCheckPending: 0,
+      visualCheckPendingBySeverity: { critical: 0, major: 0, minor: 0, info: 0 },
+      selfDeclaredUnverifiable: 0,
+      evidenceGap: 0,
+    });
+  });
+
+  it("读取端：声明标记存在但不是布尔 → 只丢弃该标签", () => {
+    const base = finding("后文是否给出了区间估计？【局部无法验证】");
+    const valid: ReviewFinding = { ...base, selfDeclaredUnverifiable: true };
+    expect(readFinding(valid)).toEqual(valid);
+    const bad = readFinding({ ...valid, selfDeclaredUnverifiable: "yes" })!;
+    expect(bad.selfDeclaredUnverifiable).toBeUndefined();
+    expect(bad.findingId).toBe(base.findingId);
+  });
+
+  it("guardExistingReview：旧报告在读取时给声明意见补标记并补 review.assessment；没有可标注的条目时返回原对象", () => {
+    const layout = finding("Algorithm 1 的行号与正文粘连，缺少换行。");
+    const declared = finding("后文是否给出了区间估计？【局部无法验证】", { category: "academic", severity: "minor" });
+    const plain = finding("术语在首次出现时没有定义。", { severity: "info" });
+    const legacy = {
+      schemaVersion: 1,
+      kind: "existing_paper_review",
+      review: { sectionsReviewed: 3, findingsTotal: 3, bySeverity: { major: 1, minor: 1, info: 1 } },
+      findings: [layout, declared, plain],
+    };
+    const guarded = guardExistingReview(legacy) as typeof legacy & { review: { assessment: ReturnType<typeof summarizeFindings> } };
+    expect(guarded).not.toBe(legacy);
+    expect(guarded.findings[0]!.visualCheckPending).toBe(true);
+    expect(guarded.findings[1]!.selfDeclaredUnverifiable).toBe(true);
+    expect(guarded.findings[2]).toBe(plain);
+    expect(guarded.review.assessment).toEqual({
+      visualCheckPending: 1,
+      visualCheckPendingBySeverity: { critical: 0, major: 1, minor: 0, info: 0 },
+      selfDeclaredUnverifiable: 1,
+      evidenceGap: 0,
+    });
+    const clean = { ...legacy, findings: [plain] };
+    expect(guardExistingReview(clean)).toBe(clean);
   });
 });

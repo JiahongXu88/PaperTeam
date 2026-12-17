@@ -629,6 +629,31 @@
 > 总数；Web 报告卡片显示同样的标签。守卫上线前落盘的报告在读取时
 > （`GET …/paper-review`、`GET /api/runs/:runId/report`、`export.md`；CLI 导出同一
 > 端点）同样带上标签，磁盘文件不改写；旧报告没有这些字段 = 未标注。
+>
+> 2026-12-17 意见状态与重复呈现（有界 P1/P2；全部 additive）：
+> - `findings[].selfDeclaredUnverifiable: true`——审稿方自己声明未能核验：message 带审稿指令
+>   要求的显式标注（「局部无法验证」/「无法核验」/ `INSUFFICIENT_EVIDENCE`），即判断所需的材料
+>   不在审稿上下文里、以疑问形式提出的意见。它与 `grounding.location`（引文能否在原文定位）
+>   是两回事：引文能定位，结论本身仍可能未经核验。只是标签：severity / category 不变，条目
+>   不删；`priorityView.items[]` 同样带，排序不变（不让位）。
+> - `review.assessment`：`{ visualCheckPending, visualCheckPendingBySeverity, selfDeclaredUnverifiable,
+>   evidenceGap }`，逐条标记的计数（旧报告没有该字段）。
+> - Markdown 导出：总体摘要新增一行「结论状态：…」（三类只列非零项，一条都没有则不输出——旧报告
+>   输出不变）；逐条新增「标签：审稿方声明局部无法验证（待核对）…」与「证据缺口：…」（模型
+>   填写才有）；同根因簇的成员行保留编号 / 严重度 / 问题 / 引文 / 证据缺口；「未解决问题」列出
+>   声明未能核验的条数。Web 卡片显示同样的标签、证据缺口与汇总行；CLI `review --wait` /
+>   `review export` 结果的 `report.review.assessment` 原样透出（旧报告不捏造）。
+> - 近重复口径（`priorityView` 折叠与同根因聚类共用 `review/messageTokens.ts`）：汉字 / 假名 /
+>   谚文按字二元组分词——此前只按空白切，一句中文整句只有一个 token，近重复判定对中文退化成
+>   精确重复；含汉字时夹在其中的西文 / 数字 token 两边必须一致（编号 / 数值 / 方法名不同 =
+>   不同意见，不因措辞高度相似合并）；同根因聚类额外要求意见文字本身相近（同一段长引文下的
+>   不同问题不并簇）。阈值 0.8 不变，纯西文文本口径不变；`priorityView` 近重复折叠的一组保留
+>   severity 更高者（与精确重复同一口径；此前近重复保留的是先出现者）。
+> - `citationIntegrity.citationClaims[]`（语义核验开启的轮次）：逐条语义记录随聚合报告落盘，
+>   与 `GET …/citations/claims` 同一份记录（此前报告里只有 `semantic` 汇总）；off 轮不带——
+>   历史遗留记录不混入本轮。
+> - 读取端：守卫上线前落盘的报告在读取时补 `selfDeclaredUnverifiable` 与 `review.assessment`
+>   （有需要补标的条目时），磁盘文件不改写。
 - **M11.1.4 `topic_survey`（Topic → Survey）**：M11.2 起终点从「冻结大纲」
   扩展为「综述论文 PDF」——前段研究链（M11.1.4）不变，大纲确认后接入
   **idea_to_paper 共享后段**（同 id 同语义）：`hitl.outline_confirm`

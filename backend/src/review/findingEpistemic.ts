@@ -19,9 +19,14 @@
  *   - 两处定义 / 记号不一致等公式语义问题（没有版面断言）；
  *   - 技术语境里的常见动词（丢失目标 / 拆成子集 / 截断）没有紧邻公式结构词；
  *   - 视觉类目与已确定性核验的 finding（它们本来就看过图 / 机器可复核）。
+ *
+ * 另一类状态由审稿方自己声明：审稿指令要求「判断所需的材料不在上下文里」时不得写成已确认的
+ * 缺陷，必须以疑问形式提出并标注「局部无法验证」（全文级 pass：写「无法核验」/
+ * INSUFFICIENT_EVIDENCE）。带这些标注的意见打 selfDeclaredUnverifiable 标签——它和原文定位
+ * 状态（grounding.location）是两回事：引文能在原文定位，结论本身仍可能未经核验。
  */
 
-import type { FindingVisualCheckSignal, ReviewFinding } from "./finding.js";
+import type { FindingSeverity, FindingVisualCheckSignal, ReviewFinding } from "./finding.js";
 
 type AssessableFinding = Pick<ReviewFinding, "message" | "claimText" | "category" | "verificationStatus">;
 
@@ -93,23 +98,69 @@ export function withVisualCheck<T extends ReviewFinding>(finding: T, check: Find
   return { ...finding, visualCheckPending: true, visualCheckBasis: check.signals };
 }
 
+/** 审稿指令要求模型显式标注的措辞（SectionReviewService / FullPaperReviewService 的纪律原文） */
+const SELF_DECLARED_UNVERIFIABLE = /局部无法验证|无法核验|INSUFFICIENT_EVIDENCE/u;
+
+/** 审稿方自己声明未能核验：只看 message（引文是被评论的论文原文，不算审稿方的声明） */
+export function isSelfDeclaredUnverifiable(finding: Pick<ReviewFinding, "message">): boolean {
+  return SELF_DECLARED_UNVERIFIABLE.test(finding.message ?? "");
+}
+
 /**
- * 逐条标注：属于版式 / 渲染判断的条目返回带 visualCheckPending + 依据的副本，
- * 其余条目保持同一对象（没有命中时输出与输入逐字节一致）；不修改输入。
+ * 逐条标注：属于版式 / 渲染判断的条目返回带 visualCheckPending + 依据的副本，审稿方自己声明
+ * 未能核验的条目返回带 selfDeclaredUnverifiable 的副本（两者独立，可同时带）；
+ * 都没有命中时条目保持同一对象（输出与输入逐字节一致）；不修改输入。已带对应标记的条目不重算。
  */
 export function assessFindings<T extends ReviewFinding>(findings: readonly T[]): T[] {
   return findings.map((finding) => {
-    if (finding.visualCheckPending === true) {
-      return finding; // 已带标记（聚合时标注过）：幂等
+    const visualCheck = finding.visualCheckPending === true ? undefined : assessFinding(finding);
+    const declared = finding.selfDeclaredUnverifiable !== true && isSelfDeclaredUnverifiable(finding);
+    if (visualCheck === undefined && !declared) {
+      return finding;
     }
-    const check = assessFinding(finding);
-    return check === undefined ? finding : withVisualCheck(finding, check);
+    const flagged = visualCheck === undefined ? finding : withVisualCheck(finding, visualCheck);
+    return declared ? { ...flagged, selfDeclaredUnverifiable: true } : flagged;
   });
+}
+
+/** 报告里三类未经确认的意见状态各有多少条（从逐条标记统计；严重度是模型自评，原样计数） */
+export interface FindingEpistemicSummary {
+  /** 待视觉核查：只依据 PDF 文本层对版式 / 公式 / 图表呈现效果的判断 */
+  visualCheckPending: number;
+  visualCheckPendingBySeverity: Record<FindingSeverity, number>;
+  /** 审稿方自己声明局部无法验证 */
+  selfDeclaredUnverifiable: number;
+  /** 模型填写了证据缺口（缺什么实验 / 对照 / 数据） */
+  evidenceGap: number;
+}
+
+export function summarizeFindings(
+  findings: readonly Pick<ReviewFinding, "severity" | "visualCheckPending" | "selfDeclaredUnverifiable" | "evidenceGap">[],
+): FindingEpistemicSummary {
+  const visualCheckPendingBySeverity: Record<FindingSeverity, number> = { critical: 0, major: 0, minor: 0, info: 0 };
+  let selfDeclaredUnverifiable = 0;
+  let evidenceGap = 0;
+  for (const finding of findings) {
+    if (finding.visualCheckPending === true) {
+      visualCheckPendingBySeverity[finding.severity] += 1;
+    }
+    if (finding.selfDeclaredUnverifiable === true) {
+      selfDeclaredUnverifiable += 1;
+    }
+    if (finding.evidenceGap !== undefined && finding.evidenceGap !== "") {
+      evidenceGap += 1;
+    }
+  }
+  const visualCheckPending = (["critical", "major", "minor", "info"] as const).reduce(
+    (sum, severity) => sum + visualCheckPendingBySeverity[severity],
+    0,
+  );
+  return { visualCheckPending, visualCheckPendingBySeverity, selfDeclaredUnverifiable, evidenceGap };
 }
 
 /**
  * 聚合报告读取时的同一道守卫：守卫上线前落盘的报告（没有标记字段）在 Web / CLI / Markdown
- * 导出里同样带上标签。没有需要标记的条目时返回原对象（磁盘文件从不改写）。
+ * 导出里同样带上标签，并补 review.assessment。没有需要标记的条目时返回原对象（磁盘文件从不改写）。
  */
 export function guardExistingReview<T extends Record<string, unknown>>(report: T): T {
   const findings = report["findings"];
@@ -118,7 +169,17 @@ export function guardExistingReview<T extends Record<string, unknown>>(report: T
   }
   const assessed = assessFindings(findings as ReviewFinding[]);
   const changed = assessed.some((finding, index) => finding !== findings[index]);
-  return changed ? { ...report, findings: assessed } : report;
+  if (!changed) {
+    return report;
+  }
+  const review = report["review"];
+  return {
+    ...report,
+    findings: assessed,
+    ...(review !== null && typeof review === "object" && !Array.isArray(review)
+      ? { review: { ...(review as Record<string, unknown>), assessment: summarizeFindings(assessed) } }
+      : {}),
+  };
 }
 
 const VISUAL_CHECK_BASE_NOTE =
@@ -142,3 +203,35 @@ export function visualCheckNote(finding: Pick<ReviewFinding, "visualCheckPending
 
 /** 简短标签（列表 / 卡片用） */
 export const VISUAL_CHECK_SHORT_LABEL = "待视觉核查（未确认）";
+
+/** 审稿方声明局部无法验证：逐条标签的说明（Markdown 报告用） */
+export const SELF_DECLARED_NOTE =
+  "审稿方声明局部无法验证（待核对）：判断这条意见所需的材料不在审稿上下文里（例如其他章节的正文、未纳入的表格或图、被引文献的实际内容），审稿方以疑问形式提出，未经核验；请对照原文核对，不作为已确认的问题。";
+/** 同上，簇成员行 / Web 卡片里的短标签 */
+export const SELF_DECLARED_SHORT_LABEL = "审稿方声明局部无法验证（待核对）";
+/** 「未解决问题」里这类意见的说明 */
+export const SELF_DECLARED_UNRESOLVED_NOTE =
+  "材料不在审稿上下文里，以疑问形式提出，未经核验；请对照原文核对，不作为已确认的问题";
+
+const SEVERITY_WORDS: Record<FindingSeverity, string> = { critical: "严重", major: "主要", minor: "次要", info: "提示" };
+
+/**
+ * 「结论状态」一行（Markdown 总体摘要用）：三类未经确认的意见状态各多少条，只列非零项；
+ * 一条都没有 → undefined（守卫上线前的旧报告没有标记，不输出这一行）。
+ */
+export function assessmentLine(summary: FindingEpistemicSummary): string | undefined {
+  const parts: string[] = [];
+  if (summary.visualCheckPending > 0) {
+    const bySeverity = (["critical", "major", "minor", "info"] as const)
+      .filter((severity) => summary.visualCheckPendingBySeverity[severity] > 0)
+      .map((severity) => `${SEVERITY_WORDS[severity]} ${summary.visualCheckPendingBySeverity[severity]}`);
+    parts.push(`待视觉核查 ${summary.visualCheckPending} 条（${bySeverity.join(" / ")}；依据只有 PDF 文本层，未经确认）`);
+  }
+  if (summary.selfDeclaredUnverifiable > 0) {
+    parts.push(`审稿方声明局部无法验证 ${summary.selfDeclaredUnverifiable} 条（材料不在审稿上下文里，未经核验）`);
+  }
+  if (summary.evidenceGap > 0) {
+    parts.push(`带证据缺口说明 ${summary.evidenceGap} 条`);
+  }
+  return parts.length === 0 ? undefined : `- 结论状态：${parts.join(" · ")}`;
+}

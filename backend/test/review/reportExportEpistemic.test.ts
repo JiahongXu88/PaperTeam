@@ -87,6 +87,8 @@ describe("ReviewReportExporter：待视觉核查的条目", () => {
     expect(markdown).toContain("主要（Major）（2 条，其中 1 条待视觉核查）");
     expect(markdown).toContain("次要（Minor）（1 条，其中 1 条待视觉核查）");
     expect(markdown).toContain("待视觉核查的版式 / 渲染类意见：2 条");
+    // 总体摘要：结论状态一行（只列非零项）
+    expect(markdown).toContain("- 结论状态：待视觉核查 2 条（主要 1 / 次要 1；依据只有 PDF 文本层，未经确认）\n");
   });
 
   it("与版式无关的意见不带标签", () => {
@@ -105,5 +107,63 @@ describe("ReviewReportExporter：待视觉核查的条目", () => {
     );
     expect(legacy.markdown).toContain("主要（Major）（2 条）");
     expect(legacy.markdown).not.toContain("待视觉核查");
+    expect(legacy.markdown).not.toContain("结论状态");
+  });
+});
+
+describe("ReviewReportExporter：审稿方声明未能核验的意见与证据缺口", () => {
+  const exporter = new ReviewReportExporter();
+  const DECLARED_MESSAGE = "附录里是否给出了失败案例的完整结果？【局部无法验证】";
+  const GAP_MESSAGE = "摘要声称的适用范围超出实验覆盖。";
+  const { markdown } = exporter.export(
+    exportInput(
+      assessFindings([
+        raw("f-declared", DECLARED_MESSAGE, { category: "academic", severity: "minor" }),
+        raw("f-gap", GAP_MESSAGE, {
+          category: "academic",
+          severity: "major",
+          source: "fullpaper-review",
+          evidenceGap: "缺少低召回场景下的对照实验",
+        }),
+      ]),
+    ),
+  );
+
+  it("总体摘要写明结论状态：声明未能核验 / 证据缺口的条数（没有待视觉核查的条目时不写那一项）", () => {
+    expect(markdown).toContain(
+      "- 结论状态：审稿方声明局部无法验证 1 条（材料不在审稿上下文里，未经核验） · 带证据缺口说明 1 条\n",
+    );
+    expect(markdown).not.toContain("待视觉核查");
+  });
+
+  it("逐条：声明未能核验的意见带标签；证据缺口单列一行，紧跟在对应意见的问题行之后", () => {
+    expect(markdown).toContain("  - 问题：附录里是否给出了失败案例的完整结果？【局部无法验证】\n  - 标签：审稿方声明局部无法验证（待核对）：");
+    expect(markdown).toContain("  - 问题：摘要声称的适用范围超出实验覆盖。\n  - 证据缺口：缺少低召回场景下的对照实验\n");
+  });
+
+  it("未解决问题清单列出声明未能核验的条数", () => {
+    expect(markdown).toContain("- 审稿方声明局部无法验证的意见：1 条（");
+  });
+
+  it("旧报告（没有这些标记）不出现结论状态行、标签与证据缺口行", () => {
+    const legacy = exporter.export(exportInput([raw("f-legacy", PLAIN_MESSAGE, { category: "academic", severity: "major" })]));
+    expect(legacy.markdown).not.toContain("结论状态");
+    expect(legacy.markdown).not.toContain("证据缺口：");
+    expect(legacy.markdown).not.toContain("声明局部无法验证");
+  });
+
+  it("同根因簇的成员行同样标出声明未能核验，并保留引文与证据缺口", () => {
+    const root = assessFindings([raw("f-cluster-root", DECLARED_MESSAGE, { category: "academic", severity: "minor" })])[0]!;
+    const member = {
+      ...assessFindings([raw("f-cluster-member", DECLARED_MESSAGE, { category: "academic", severity: "major", page: 12 })])[0]!,
+      claimText: "补充材料见附录",
+      evidenceGap: "缺少失败案例的逐例结果",
+      clusterId: "cluster-f-cluster-root",
+      duplicateOf: "f-cluster-root",
+    };
+    const clustered = exporter.export(exportInput([{ ...root, clusterId: "cluster-f-cluster-root", clusterSize: 2 }, member]));
+    expect(clustered.markdown).toContain("主要（Major）（1 条，含 1 组同根因）");
+    expect(clustered.markdown).toContain("    - 重复项 f-cluster-member｜主要（Major）｜第 12 页｜审稿方声明局部无法验证（待核对）\n      问题：");
+    expect(clustered.markdown).toContain("      相关论断：「补充材料见附录」\n      证据缺口：缺少失败案例的逐例结果\n");
   });
 });

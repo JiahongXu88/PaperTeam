@@ -263,6 +263,8 @@ function projectReviewStats(report: Record<string, unknown>): Record<string, unk
     ...(typeof record["sectionsReviewed"] === "number" ? { sectionsReviewed: record["sectionsReviewed"] } : {}),
     ...(typeof record["sectionsTotal"] === "number" ? { sectionsTotal: record["sectionsTotal"] } : {}),
     ...(record["bySeverity"] !== null && typeof record["bySeverity"] === "object" ? { bySeverity: record["bySeverity"] } : {}),
+    // additive：结论状态汇总（待视觉核查 / 审稿方声明局部无法验证 / 证据缺口），原样透出；旧报告没有该字段
+    ...(record["assessment"] !== null && typeof record["assessment"] === "object" ? { assessment: record["assessment"] } : {}),
   };
 }
 

@@ -6,12 +6,15 @@
  *   （claimText 在 chunk 文本中的 exact / fuzzy / not-located / section-level，
  *   偏移经 chunk.units 映射到真实页码；无 units 的旧产物退回 chunk 页范围）；
  * - 版面残留嫌疑（引文 = 被移除的页眉 / 页脚片段，或被页眉重复到别处的章节标题）只打标签、绝不删除；
- * - 同根因重复聚类：归一化 claim + message 的 token Jaccard ≥ 0.8 且同章节 / 相邻页 → 同一簇
- *   （duplicateOf 指向簇内最早的一条）；每一条 finding 都保留，不合并不同问题，不按严重度过滤。
+ * - 同根因重复聚类：归一化 claim + message 的 token Jaccard ≥ 0.8、意见文字本身也相近
+ *   （见 review/messageTokens.ts：汉字按字二元组，夹在其中的西文 / 数字 token 必须一致），
+ *   且同章节 / 相邻页 → 同一簇（duplicateOf 指向簇内最早的一条）；每一条 finding 都保留，
+ *   不合并不同问题，不按严重度过滤。
  */
 
 import { compactText, locateQuote, type LocatedSpan } from "../review/claimAuditText.js";
 import type { FindingArtifactSuspectReason, FindingGrounding, ReviewFinding } from "../review/finding.js";
+import { nearDuplicate, tokenizeMessage, type MessageTokenization } from "../review/messageTokens.js";
 import type { PaperChunk, PaperDocument } from "./types.js";
 
 export type {
@@ -42,8 +45,6 @@ const FUZZY_SLIDE_STEP = 8;
 const MIN_REMOVED_FRAGMENT = 6;
 /** 「标题被页眉重复」判定的最短标题（compact 字符数；更短的标题太常见，不判） */
 const MIN_TITLE_LENGTH = 4;
-/** 同根因判定：token Jaccard 阈值（与 priorityView 的近重复口径一致） */
-const NEAR_DUP_JACCARD = 0.8;
 
 type GroundingDocument = Pick<PaperDocument, "chunks" | "sections"> & {
   layout?: Pick<NonNullable<PaperDocument["layout"]>, "removed">;
@@ -210,31 +211,6 @@ function detectArtifact(
 
 // ---- 同根因重复聚类 ----
 
-function normalizeForCluster(text: string): string {
-  return text
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s]/gu, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function tokenSet(normalized: string): Set<string> {
-  return new Set(normalized.split(" ").filter((token) => token.length > 0));
-}
-
-function jaccard(a: Set<string>, b: Set<string>): number {
-  if (a.size === 0 || b.size === 0) {
-    return 0;
-  }
-  let intersection = 0;
-  for (const token of a) {
-    if (b.has(token)) {
-      intersection += 1;
-    }
-  }
-  return intersection / (a.size + b.size - intersection);
-}
-
 /** 锚页：定位到的页码优先，否则模型自报页码 */
 function anchorPages(finding: ReviewFinding): number[] {
   const located = finding.grounding?.pages ?? [];
@@ -254,11 +230,15 @@ function coLocated(a: ReviewFinding, b: ReviewFinding): boolean {
 function clusterDuplicateFindings(findings: ReviewFinding[]): GroundFindingsResult {
   const clusters: Array<{ root: ReviewFinding; members: ReviewFinding[] }> = [];
   const ownerOf = new Map<string, number>();
-  const tokensCache = new Map<ReviewFinding, Set<string>>();
-  const tokensOf = (finding: ReviewFinding): Set<string> => {
+  /** 意见文字（引文 + message）与 message 本身各算一份 token，逐条缓存 */
+  const tokensCache = new Map<ReviewFinding, { combined: MessageTokenization; message: MessageTokenization }>();
+  const tokensOf = (finding: ReviewFinding): { combined: MessageTokenization; message: MessageTokenization } => {
     let tokens = tokensCache.get(finding);
     if (tokens === undefined) {
-      tokens = tokenSet(normalizeForCluster(`${finding.claimText ?? ""} ${finding.message}`));
+      tokens = {
+        combined: tokenizeMessage(`${finding.claimText ?? ""} ${finding.message}`),
+        message: tokenizeMessage(finding.message),
+      };
       tokensCache.set(finding, tokens);
     }
     return tokens;
@@ -266,9 +246,15 @@ function clusterDuplicateFindings(findings: ReviewFinding[]): GroundFindingsResu
   for (const finding of findings) {
     const tokens = tokensOf(finding);
     const joined =
-      tokens.size > 0
+      tokens.combined.tokens.size > 0
         ? clusters.findIndex((cluster) =>
-            cluster.members.some((member) => coLocated(member, finding) && jaccard(tokensOf(member), tokens) >= NEAR_DUP_JACCARD),
+            cluster.members.some(
+              (member) =>
+                coLocated(member, finding) &&
+                nearDuplicate(tokensOf(member).combined, tokens.combined) &&
+                // 引文 + 意见合起来相近还不够：意见文字本身也要相近——同一段长引文下的不同问题不是同一处问题
+                nearDuplicate(tokensOf(member).message, tokens.message),
+            ),
           )
         : -1;
     if (joined === -1) {

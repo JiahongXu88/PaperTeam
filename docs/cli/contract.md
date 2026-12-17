@@ -126,6 +126,10 @@ M18.2 增补 `paperteam experiments …`（见 `docs/cli/experiment-directory.md
   是否接入研究证据 / 视觉内容是否评估）、`reviewCoverage.coverageBasis`
   （`text-chars` = 有字符清单；`section-counts-only` = 旧报告只有章节计数——章节计数
   不等于文本覆盖）。`notEvaluated` = CLI 恒列项 ∪ 报告自带项。
+- additive（报告带该字段时才有）：`report.review.assessment`——结论状态汇总
+  （`visualCheckPending` / `visualCheckPendingBySeverity` / `selfDeclaredUnverifiable` /
+  `evidenceGap`，均为逐条标记的计数）。三类都是未经确认的意见状态，不是已确认的
+  论文问题；旧报告没有该字段时 CLI 不输出。
 
 ### 6.2 显式项目复用（--project）
 

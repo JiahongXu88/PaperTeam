@@ -217,6 +217,7 @@ describe("citationSemanticMode：缺省 off（真跳过 semantic stage）", () =
     expect(integrity).toBeDefined();
     expect(integrity["metadataByStatus"]).toBeDefined(); // Layer 1 始终在场
     expect("semantic" in integrity).toBe(false); // off：绝不输出「支持 0 / 证据不足 0」
+    expect("citationClaims" in integrity).toBe(false); // off：报告同样不带逐条语义记录
     // M15.1：四层引用核验摘要（引用标记存在 ≠ 来源已核验；未取得元数据结论不计入真实性）
     expect(integrity["auditLayers"]).toMatchObject({ schema: "paperteam.citation-audit-layers/v1", auditAttempted: "ATTEMPTED" });
     const viaHttp = await stack.request("GET", `/api/projects/${projectId}/paper-review`);
@@ -287,7 +288,10 @@ describe("citationSemanticMode：缺省 off（真跳过 semantic stage）", () =
     expect(run["status"]).toBe("completed");
     const latest = (await stack.request("GET", `/api/projects/${projectId}/paper-review`)).body["report"] as Record<string, unknown>;
     expect(latest["citationSemanticMode"]).toBe("off");
-    expect("semantic" in (latest["citationIntegrity"] as Record<string, unknown>)).toBe(false);
+    const latestIntegrity = latest["citationIntegrity"] as Record<string, unknown>;
+    expect("semantic" in latestIntegrity).toBe(false);
+    // 历史遗留的 claim 记录同样不随 off 轮报告落盘（报告只有汇总，没有逐条语义记录）
+    expect("citationClaims" in latestIntegrity).toBe(false);
     // 导出同样不受历史遗留影响
     const response = await fetch(`http://127.0.0.1:${stack.port()}/api/projects/${projectId}/paper-review/export.md`);
     const markdown = await response.text();
@@ -339,9 +343,22 @@ describe("citationSemanticMode：contradiction_only（仅检查明显冲突）",
     const reportPath = join(stack.root, projectId, "reviews", "existing-review-r1.json");
     const report = JSON.parse(await readFile(reportPath, "utf8")) as Record<string, unknown>;
     expect(report["citationSemanticMode"]).toBe("contradiction_only");
-    const semantic = (report["citationIntegrity"] as Record<string, unknown>)["semantic"] as Record<string, unknown>;
+    const integrity = report["citationIntegrity"] as Record<string, unknown>;
+    const semantic = integrity["semantic"] as Record<string, unknown>;
     expect((semantic["byVerdict"] as Record<string, number>)["CONTRADICTED"]).toBe(1);
     expect((semantic["byVerdict"] as Record<string, number>)["NO_CONTRADICTION_DETECTED"]).toBe(1);
+
+    // 逐条语义记录随聚合报告落盘（机器可读，不再只有汇总）：与 /citations/claims 是同一份记录，
+    // 条数与 semantic.total 一致
+    const embedded = integrity["citationClaims"] as Array<Record<string, unknown>> | undefined;
+    expect(Array.isArray(embedded)).toBe(true);
+    const idOf = (record: Record<string, unknown>) => String(record["claimCitationId"]);
+    expect(embedded!.map(idOf).sort()).toEqual(claims.map(idOf).sort());
+    expect(embedded!.length).toBeGreaterThanOrEqual(2);
+    expect(embedded!.map((record) => record["verdict"]).sort()).toEqual(claims.map((claim) => claim["verdict"]).sort());
+    expect(semantic["total"]).toBe(embedded!.length);
+    // 记录里的结论 / 论断 / 绑定原样保留（报告 JSON 自己就能做二次分析，不必再调接口）
+    expect(embedded!.every((record) => typeof record["claimText"] === "string" && typeof record["verdict"] === "string")).toBe(true);
 
     // 导出：模式标注 + 明确矛盾明细
     const response = await fetch(`http://127.0.0.1:${stack.port()}/api/projects/${projectId}/paper-review/export.md`);

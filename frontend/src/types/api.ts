@@ -396,6 +396,18 @@ export interface ReviewFindingView {
   visualCheckPending?: boolean;
   /** 判定依据（后端给出的确定性信号） */
   visualCheckBasis?: string[];
+  /** additive：审稿方自己声明「局部无法验证」——判断所需材料不在审稿上下文里，以疑问形式提出，未经核验（只是标签，不降级） */
+  selfDeclaredUnverifiable?: boolean;
+  /** additive：模型填写的证据缺口（缺什么实验 / 对照 / 数据；全文级 pass 的 finding 才有） */
+  evidenceGap?: string;
+}
+
+/** 结论状态汇总（Backend review/findingEpistemic.ts summarizeFindings；逐条标记的计数） */
+export interface ReviewAssessmentView {
+  visualCheckPending: number;
+  visualCheckPendingBySeverity: Record<string, number>;
+  selfDeclaredUnverifiable: number;
+  evidenceGap: number;
 }
 
 /** 正文覆盖清单（按字符记账；Backend paper/reviewCoverage.ts） */
@@ -450,10 +462,14 @@ export interface ExistingReviewReportView {
     coverage?: ReviewCoverageView;
     /** additive：同根因聚类概况 */
     clusters?: { total: number; duplicateFindings: number };
+    /** additive：结论状态汇总（待视觉核查 / 审稿方声明局部无法验证 / 证据缺口） */
+    assessment?: ReviewAssessmentView;
   };
   citationIntegrity: {
     metadataByStatus?: Record<string, number>;
     semantic?: Record<string, unknown>;
+    /** additive：逐条语义记录（语义核验开启的轮次才有；与 /citations/claims 同一份记录） */
+    citationClaims?: unknown[];
     probableFabrications?: string[];
   };
   findings: ReviewFindingView[];

@@ -101,6 +101,16 @@ export function visualCheckLabels(finding: { visualCheckPending?: boolean; visua
   return labels;
 }
 
+/**
+ * 「审稿方声明局部无法验证」的卡片标签（与后端 review/findingEpistemic.ts 同一口径）：
+ * 审稿指令要求——判断所需的材料不在审稿上下文里时不得写成已确认的缺陷，必须以疑问形式提出并标注。
+ * 这条意见未经核验，请对照原文核对；与原文定位状态无关（引文能定位，结论本身仍可能未经核验）。
+ * 没有标记的 finding → 空数组。
+ */
+export function selfDeclaredLabels(finding: { selfDeclaredUnverifiable?: boolean }): string[] {
+  return finding.selfDeclaredUnverifiable === true ? ["审稿方声明局部无法验证（待核对：材料不在审稿上下文里，以疑问形式提出，未经核验）"] : [];
+}
+
 export function metadataStatusText(
   record: { status: string; lookupCoverage?: { outcome?: string }; mismatches?: ReadonlyArray<{ kind?: string }> },
 ): string {

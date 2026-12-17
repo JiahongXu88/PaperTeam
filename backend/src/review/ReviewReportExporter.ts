@@ -30,7 +30,14 @@ import {
   type ReviewTextCoverage,
 } from "../paper/reviewCoverage.js";
 import { severityRank, type ReviewFinding } from "./finding.js";
-import { visualCheckNote } from "./findingEpistemic.js";
+import {
+  assessmentLine,
+  SELF_DECLARED_NOTE,
+  SELF_DECLARED_SHORT_LABEL,
+  SELF_DECLARED_UNRESOLVED_NOTE,
+  summarizeFindings,
+  visualCheckNote,
+} from "./findingEpistemic.js";
 
 export const REVIEW_EXPORT_VERSION = 1;
 
@@ -285,6 +292,7 @@ export function contentDisposition(fileName: string): string {
 export class ReviewReportExporter {
   export(input: ReviewExportInput): ReviewExportResult {
     const { report, references, metadataRecords, claims } = input;
+    const findings = report.findings;
     const referenceById = new Map(references.map((r) => [r.referenceId, r]));
     const sectionTitle = new Map((input.document?.sections ?? []).map((s) => [s.sectionId, s.title]));
     const metadataById = new Map(metadataRecords.map((r) => [r.referenceId, r]));
@@ -311,8 +319,12 @@ export class ReviewReportExporter {
 
     // ---- 总体摘要 ----
     const bySeverity = report.review.bySeverity ?? {};
-    push("## 总体摘要", "");
+    // 结论状态：待视觉核查 / 审稿方声明未能核验 / 证据缺口各多少条（从逐条标记统计；
+    // 守卫上线前的旧报告没有标记 → 不输出这一行）
+    const assessment = assessmentLine(summarizeFindings(findings));
     push(
+      "## 总体摘要",
+      "",
       `- Review 状态：${input.run?.status === "completed" ? "已完成" : (input.run?.status ?? "已完成")}`,
       `- 已审阅章节：${report.review.sectionsReviewed} / ${report.review.sectionsTotal} 节${
         (report.review.skippedSections ?? 0) + (report.review.failedSections ?? 0) > 0
@@ -322,6 +334,7 @@ export class ReviewReportExporter {
       `- 参考文献数：${references.length}`,
       `- 正文引用标记（callout）数：${input.calloutCount}`,
       `- 审阅发现（findings）：${report.review.findingsTotal} 条（严重 ${bySeverity["critical"] ?? 0} / 主要 ${bySeverity["major"] ?? 0} / 次要 ${bySeverity["minor"] ?? 0} / 提示 ${bySeverity["info"] ?? 0}）`,
+      ...(assessment !== undefined ? [assessment] : []),
       "",
     );
 
@@ -529,7 +542,6 @@ export class ReviewReportExporter {
 
     // ---- Review Findings ----
     push("## Review Findings（分章节审阅发现）", "");
-    const findings = report.findings;
     if (findings.length === 0) {
       push("本轮审阅未记录问题。", "");
     } else {
@@ -649,6 +661,10 @@ export class ReviewReportExporter {
         `- 待视觉核查的版式 / 渲染类意见：${visualPending} 条（依据只有 PDF 文本层，未经确认；请对照 PDF 目视核查，不作为已确认的问题）`,
       );
     }
+    const selfDeclared = findings.filter((finding) => finding.selfDeclaredUnverifiable === true).length;
+    if (selfDeclared > 0) {
+      unresolved.push(`- 审稿方声明局部无法验证的意见：${selfDeclared} 条（${SELF_DECLARED_UNRESOLVED_NOTE}）`);
+    }
     if ((report.review.failedSections ?? 0) > 0) {
       unresolved.push(`- 审阅失败的章节：${report.review.failedSections} 节（模型调用失败，重新 Review 可补齐）`);
     }
@@ -749,7 +765,7 @@ export class ReviewReportExporter {
     return lines.join("\n");
   }
 
-  /** 单条 finding：定位（原文定位 / 已校正 / 仅章节级）+ 标签（未核实意见 / 版面残留）+ 问题 / 论断 / 建议 */
+  /** 单条 finding：定位（原文定位 / 已校正 / 仅章节级）+ 问题 / 证据缺口 / 论断 + 标签 + 建议 */
   private describeFindingLines(finding: ReviewFinding, sectionTitle: Map<string, string>): string[] {
     const location = findingLocationText(finding, sectionTitle);
     const section = finding.sectionId !== undefined ? `（${sectionTitle.get(finding.sectionId) ?? finding.sectionId}）` : "";
@@ -757,13 +773,14 @@ export class ReviewReportExporter {
     return [
       `- **${location}${section}｜${CATEGORY_LABELS[finding.category] ?? finding.category}**${clusterTag}`,
       `  - 问题：${esc(finding.message)}`,
+      ...(finding.evidenceGap !== undefined && finding.evidenceGap !== "" ? [`  - 证据缺口：${esc(finding.evidenceGap)}`] : []),
       ...(finding.claimText !== undefined ? [`  - 相关论断：「${esc(truncate(finding.claimText, CLAIM_MAX_CHARS))}」`] : []),
       ...findingLabelLines(finding),
       ...(finding.suggestion !== undefined ? [`  - 建议：${esc(finding.suggestion)}`] : []),
     ];
   }
 
-  /** 同根因簇：root 条目 + 折叠在其下的全部成员（逐条可见；不按严重度丢成员） */
+  /** 同根因簇：root 条目 + 折叠在其下的全部成员（逐条可见：编号 / 严重度 / 问题 / 引文 / 证据缺口 / 建议；不按严重度丢成员） */
   private describeClusterLines(cluster: FindingClusterGroup, sectionTitle: Map<string, string>): string[] {
     return [
       ...this.describeFindingLines(cluster.root, sectionTitle),
@@ -771,8 +788,10 @@ export class ReviewReportExporter {
         [
           `    - 重复项 ${member.findingId}｜${SEVERITY_LABELS[member.severity] ?? member.severity}｜${findingLocationText(member, sectionTitle)}${
             member.visualCheckPending === true ? "｜待视觉核查" : ""
-          }`,
+          }${member.selfDeclaredUnverifiable === true ? `｜${SELF_DECLARED_SHORT_LABEL}` : ""}`,
           `      问题：${esc(member.message)}`,
+          ...(member.claimText !== undefined ? [`      相关论断：「${esc(truncate(member.claimText, CLAIM_MAX_CHARS))}」`] : []),
+          ...(member.evidenceGap !== undefined && member.evidenceGap !== "" ? [`      证据缺口：${esc(member.evidenceGap)}`] : []),
           ...(member.suggestion !== undefined ? [`      建议：${esc(member.suggestion)}`] : []),
         ].join("\n"),
       ),
@@ -1019,6 +1038,10 @@ function findingLabelLines(finding: ReviewFinding): string[] {
   const visualNote = visualCheckNote(finding);
   if (visualNote !== undefined) {
     lines.push(`  - 标签：${visualNote}`);
+  }
+  // 审稿方声明局部无法验证：与原文定位状态无关（引文能定位，结论本身仍未经核验）
+  if (finding.selfDeclaredUnverifiable === true) {
+    lines.push(`  - 标签：${SELF_DECLARED_NOTE}`);
   }
   return lines;
 }

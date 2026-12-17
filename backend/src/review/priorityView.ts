@@ -2,13 +2,15 @@
  * Priority View（M15.12 B3）：审阅报告的 top-K 优先 findings 视图。
  *
  * 纯确定性投影——不改 findings 本体、不改 blocking 语义、不删任何 finding：
- * - 去重：同类目下归一化 message 完全相等，或 token Jaccard ≥ 0.8 → 折叠
- *   （保留 severity 更高者；平级保留 findingId 字典序更小者；折叠数如实登记）；
+ * - 去重：同类目下归一化 message 完全相等，或近重复（messageTokens.ts：token Jaccard ≥ 0.8；
+ *   含汉字时夹在其中的西文 / 数字 token 必须一致——编号 / 数值 / 方法名不同就是不同意见）
+ *   → 折叠（保留 severity 更高者；平级保留 findingId 字典序更小者；折叠数如实登记）；
  * - 排序：severity 权重降序 → 待视觉核查的条目排到同严重度里未标记的条目之后
  *   （文本层审稿对版式 / 渲染的判断未经确认，见 findingEpistemic.ts）→ 类目权重降序
  *   → findingId 升序（全确定性）；
  * - 标记：serious = severity critical/major；meta = source "fullpaper-review"；
- *   visualCheckPending = 待视觉核查；evidenceGap = 模型填写的证据缺口（有才带）。
+ *   visualCheckPending = 待视觉核查；selfDeclaredUnverifiable = 审稿方声明局部无法验证
+ *   （只是标签，不让位）；evidenceGap = 模型填写的证据缺口（有才带）。
  *
  * 目的：报告主视图不被几十条低价值 style/一致性小项淹没（M15.11：C1 族均
  * ~72 条 findings、仅 14% 被用于匹配）；top-K 是呈现层，原始 findings 全量保留。
@@ -16,6 +18,7 @@
 
 import { assessFindings } from "./findingEpistemic.js";
 import { severityRank, type ReviewFinding } from "./finding.js";
+import { nearDuplicate, normalizeMessage, tokenizeMessage, type MessageTokenization } from "./messageTokens.js";
 
 /** 类目权重（学术实质 > 事实/一致性 > 引用/视觉 > 风格；同分内确定性排序） */
 const CATEGORY_WEIGHT: Record<ReviewFinding["category"], number> = {
@@ -28,33 +31,6 @@ const CATEGORY_WEIGHT: Record<ReviewFinding["category"], number> = {
 };
 
 export const PRIORITY_VIEW_DEFAULT_K = 10;
-const NEAR_DUP_JACCARD = 0.8;
-
-function normalizeMessage(message: string): string {
-  return message
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s]/gu, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function tokenSet(normalized: string): Set<string> {
-  // 全部非空 token 参与（数字/单字是区分度的一部分——"问题 0" vs "问题 5" 不是重复）
-  return new Set(normalized.split(" ").filter((token) => token.length > 0));
-}
-
-function jaccard(a: Set<string>, b: Set<string>): number {
-  if (a.size === 0 || b.size === 0) {
-    return 0;
-  }
-  let intersection = 0;
-  for (const token of a) {
-    if (b.has(token)) {
-      intersection += 1;
-    }
-  }
-  return intersection / (a.size + b.size - intersection);
-}
 
 export interface PriorityViewItem {
   findingId: string;
@@ -67,6 +43,8 @@ export interface PriorityViewItem {
   meta: boolean;
   /** 待视觉核查：文本层审稿对版式 / 渲染的判断，未经确认（不作为已确认的修改依据） */
   visualCheckPending?: true;
+  /** 审稿方自己声明「局部无法验证」：以疑问形式提出，未经核验（只是标签，不让位） */
+  selfDeclaredUnverifiable?: true;
   /** 模型填写的证据缺口（全文级 pass 的 finding 才有） */
   evidenceGap?: string;
 }
@@ -102,11 +80,11 @@ export function buildPriorityView(findings: readonly ReviewFinding[], k: number 
     byKey.set(key, bucket);
   }
   // 同 key 内部 = 精确重复 → 保留代表；跨 key 的近重复（Jaccard）在同 category 内判定
-  const byCategory = new Map<ReviewFinding["category"], Array<{ finding: ReviewFinding; normalized: string; tokens: Set<string> }>>();
+  const byCategory = new Map<ReviewFinding["category"], Array<{ finding: ReviewFinding; normalized: string; tokens: MessageTokenization }>>();
   let dedupCollapsed = 0;
   const keep = (entry: { finding: ReviewFinding; normalized: string }) => {
     const list = byCategory.get(entry.finding.category) ?? [];
-    list.push({ ...entry, tokens: tokenSet(entry.normalized) });
+    list.push({ ...entry, tokens: tokenizeMessage(entry.finding.message) });
     byCategory.set(entry.finding.category, list);
   };
   for (const bucket of byKey.values()) {
@@ -118,18 +96,23 @@ export function buildPriorityView(findings: readonly ReviewFinding[], k: number 
     dedupCollapsed += bucket.length - 1;
     keep(representative);
   }
-  const pool: Array<{ finding: ReviewFinding; tokens: Set<string> }> = [];
+  const pool: Array<{ finding: ReviewFinding; tokens: MessageTokenization }> = [];
   for (const list of byCategory.values()) {
-    // 类目内近重复折叠：与已保留项 Jaccard ≥ 0.8 → 折叠（保留代表，不叠加计数）
+    // 类目内近重复折叠：与已保留项近重复 → 折叠（保留代表，不叠加计数）
     for (const entry of list) {
-      const duplicate = pool.some(
-        (kept) =>
-          kept.finding.category === entry.finding.category && jaccard(kept.tokens, entry.tokens) >= NEAR_DUP_JACCARD,
+      const duplicateIndex = pool.findIndex(
+        (kept) => kept.finding.category === entry.finding.category && nearDuplicate(kept.tokens, entry.tokens),
       );
-      if (duplicate) {
-        dedupCollapsed += 1;
-      } else {
+      if (duplicateIndex === -1) {
         pool.push(entry);
+        continue;
+      }
+      dedupCollapsed += 1;
+      // 与精确重复同一口径：一组里保留 severity 更高者，平级保留 findingId 更小者
+      const kept = pool[duplicateIndex]!;
+      const rank = severityRank(entry.finding.severity) - severityRank(kept.finding.severity);
+      if (rank > 0 || (rank === 0 && entry.finding.findingId.localeCompare(kept.finding.findingId) < 0)) {
+        pool[duplicateIndex] = entry;
       }
     }
   }
@@ -153,6 +136,7 @@ export function buildPriorityView(findings: readonly ReviewFinding[], k: number 
     serious: entry.finding.severity === "critical" || entry.finding.severity === "major",
     meta: entry.finding.source === "fullpaper-review",
     ...(entry.finding.visualCheckPending === true ? { visualCheckPending: true as const } : {}),
+    ...(entry.finding.selfDeclaredUnverifiable === true ? { selfDeclaredUnverifiable: true as const } : {}),
     ...(entry.finding.evidenceGap !== undefined && entry.finding.evidenceGap !== "" ? { evidenceGap: entry.finding.evidenceGap } : {}),
   }));
   return {
@@ -161,7 +145,8 @@ export function buildPriorityView(findings: readonly ReviewFinding[], k: number 
     dedupCollapsed,
     seriousCount: items.filter((item) => item.serious).length,
     metaCount: items.filter((item) => item.meta).length,
-    basis: "deterministic severity+category scoring; exact/semantic(Jaccard>=0.8) dedup within category; visual-check-pending items after unflagged peers of the same severity",
+    basis:
+      "deterministic severity+category scoring; exact/semantic(Jaccard>=0.8) dedup within category keeping the highest severity; cjk-text near-duplicates also require identical latin/number tokens; visual-check-pending items after unflagged peers of the same severity",
     poolSize: pool.length,
     seriousPoolCount: pool.filter(
       (entry) => entry.finding.severity === "critical" || entry.finding.severity === "major",

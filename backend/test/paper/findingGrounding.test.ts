@@ -321,6 +321,54 @@ describe("同根因重复聚类：保留全部、不合并不同问题、不按�
   });
 });
 
+describe("中文近重复聚类：字二元组分词；同一段长引文下的不同问题不并簇", () => {
+  const document = documentFixture();
+  const LONG_QUOTE =
+    "该方法把输入序列切成若干个重叠的窗口，每个窗口独立编码后再按位置加权合并，合并结果送入一个两层的解码器得到最终输出，窗口长度与重叠比例是两个需要预先设定的超参数";
+
+  it("同章节、同一段引文、意见文字只差一个字 → 同一簇；全部保留、severity 不变", () => {
+    const inputs = [
+      finding("c1", { sectionId: "SEC02", page: 3, claimText: PARA_B, message: "实验只在一个合成数据集上运行，缺少与朴素基线的耗时对比" }),
+      finding("c2", {
+        sectionId: "SEC02",
+        page: 3,
+        claimText: PARA_B,
+        message: "实验只在一个合成数据集上运行，缺少与朴素基线的耗时比较",
+        severity: "major",
+      }),
+    ];
+    const result = groundFindings(inputs, document, { withClusters: true });
+    expect(result.clusters).toHaveLength(1);
+    expect(result.clusters[0]).toEqual({ clusterId: "cluster-c1", rootFindingId: "c1", memberFindingIds: ["c2"] });
+    expect(result.findings.map((entry) => entry.findingId)).toEqual(["c1", "c2"]);
+    expect(result.findings[1]!.duplicateOf).toBe("c1");
+    expect(result.findings[1]!.severity).toBe("major");
+    expect(result.findings[0]!.duplicateOf).toBeUndefined();
+  });
+
+  it("同一段长引文 + 不同问题 → 不并簇（意见文字本身必须相近）", () => {
+    const inputs = [
+      finding("e1", { sectionId: "SEC02", page: 3, claimText: LONG_QUOTE, message: "术语没有定义" }),
+      finding("e2", { sectionId: "SEC02", page: 3, claimText: LONG_QUOTE, message: "缺少适用条件的说明" }),
+    ];
+    const result = groundFindings(inputs, document, { withClusters: true });
+    expect(result.clusters).toHaveLength(0);
+    expect(result.findings.every((entry) => entry.duplicateOf === undefined)).toBe(true);
+  });
+
+  it("同一段引文 + 措辞相近但对象引用不同（编号 / 名称）→ 不并簇", () => {
+    const inputs = [
+      finding("e3", { sectionId: "SEC02", page: 3, claimText: LONG_QUOTE, message: "算法 2 的终止条件没有说明，循环可能在空输入上不结束" }),
+      finding("e4", { sectionId: "SEC02", page: 3, claimText: LONG_QUOTE, message: "算法 5 的终止条件没有说明，循环可能在空输入上不结束" }),
+      finding("e5", { sectionId: "SEC02", page: 3, claimText: PARA_B, message: "缺少与 SORT 基线的耗时对比，无法判断加速比" }),
+      finding("e6", { sectionId: "SEC02", page: 3, claimText: PARA_B, message: "缺少与 NAIVE 基线的耗时对比，无法判断加速比" }),
+    ];
+    const result = groundFindings(inputs, document, { withClusters: true });
+    expect(result.clusters).toHaveLength(0);
+    expect(result.findings.every((entry) => entry.duplicateOf === undefined)).toBe(true);
+  });
+});
+
 describe("readFinding：grounding additive 字段的防御性读取", () => {
   const base = {
     findingId: "f-ground",
