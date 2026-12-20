@@ -147,6 +147,23 @@ describe.skipIf(!e2eEnabled)("CLI 真实后端 E2E（scripted runtime）", () =>
     expect([0, 1]).toContain(result.exitCode);
   }, 120_000);
 
+  it("ChatGPT local registration and denied consent without external requests", async () => {
+    const plan = async (op:string) => JSON.parse((await runCli(["chatgpt",op,"--json"])).stdout);
+    expect((await plan("status")).connected).toBe(false);
+    const login = await plan("login");
+    const auth = new URL(login.url);
+    expect(auth.origin).toBe("https://auth.openai.com");
+    expect(auth.searchParams.get("agent_name_hint")).toBe("PaperTeam");
+    const callback = new URL(auth.searchParams.get("redirect_uri")!);
+    expect(callback.hostname).toBe("127.0.0.1");
+    callback.searchParams.set("error","access_denied");
+    expect((await fetch(callback)).status).toBe(400);
+    callback.searchParams.set("state",auth.searchParams.get("state")!);
+    await fetch(callback);
+    expect((await plan("status")).connected).toBe(false);
+    expect((await plan("logout")).ok).toBe(true);
+  },30000);
+
   it("review --wait 全链路：导入 → run → 完成 → run-scoped 导出（真实编排器与持久化）", { timeout: 300_000, retry: 0 }, async () => {
     const outDir = join(workDir, "导出 目录");
     const result = await runCli(["review", pdfPath, "--out", outDir, "--wait", "--json"], { cwd: tmpdir() });

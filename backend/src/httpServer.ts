@@ -149,6 +149,7 @@ const SSE_HEARTBEAT_MS = 15_000;
 const MAX_BUILD_LOG_RESPONSE_CHARS = 64 * 1024;
 
 export interface BackendHttpServerOptions {
+  chatgpt?: import("./settings/ChatGPTPlan.js").ChatGPTPlan;
   runtime: AgentRuntime;
   projects: ProjectStore;
   generation: GenerationService;
@@ -181,6 +182,7 @@ export function createBackendHttpServer({
   skills,
   skillSummaries,
   modelSettings,
+  chatgpt,
   networkSettings,
   readiness,
 }: BackendHttpServerOptions): Server {
@@ -196,6 +198,7 @@ export function createBackendHttpServer({
       skills,
       skillSummaries,
       modelSettings,
+      chatgpt,
       networkSettings,
       readiness,
     }).catch((error: unknown) => {
@@ -218,6 +221,7 @@ export function createBackendHttpServer({
 }
 
 interface Services {
+  chatgpt?: import("./settings/ChatGPTPlan.js").ChatGPTPlan;
   runtime: AgentRuntime;
   projects: ProjectStore;
   generation: GenerationService;
@@ -415,6 +419,19 @@ async function handleRequest(
       throw new BusinessError("AGENT_RUN_FAILED", `简介生成失败（模型可能未配置）：${skillId}`);
     }
     sendJson(res, 200, { skill: await services.skills.get(skillId) });
+    return;
+  }
+
+  const plan = /^\/api\/chatgpt\/(login|logout|status|models)$/.exec(pathname);
+  if (plan) {
+    res.setHeader("Cache-Control","no-store");
+    const local = /^(127\.0\.0\.1|localhost)(:\d+)?$/;
+    if (!services.chatgpt || !local.test(req.headers.host ?? "") ||
+        (req.headers.origin && !/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(req.headers.origin)) ||
+        method !== "POST" || !req.headers["content-type"]?.startsWith("application/json")) {
+      sendJson(res,403,{status:"local_only"}); return;
+    }
+    sendJson(res,200,await services.chatgpt.action(plan[1]!));
     return;
   }
 

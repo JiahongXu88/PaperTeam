@@ -536,6 +536,9 @@ export class ModelSettingsService {
     /** 编辑已有提供商时传入：优先复用其已保存凭据 */
     providerId?: string;
   }): Promise<DiscoveryResult & { authSource: "request" | "stored" | "none" }> {
+    if (input.providerId === "paperteam-chatgpt" || (input.providerId && this.modelRuntime.isUsingOAuth(input.providerId))) {
+      throw new BusinessError("INVALID_REQUEST","订阅凭据不可用于自定义地址");
+    }
     const normalized = validateCustomProviderInput({
       id: "discovery",
       name: "discovery",
@@ -901,6 +904,7 @@ export class ModelSettingsService {
       );
     }
     const provider = parsed.provider;
+    if(provider === "paperteam-chatgpt") throw new BusinessError("INVALID_REQUEST","请通过 ChatGPT 退出登录");
     try {
       await this.modelRuntime.logout(provider);
     } catch (error) {

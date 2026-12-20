@@ -70,6 +70,7 @@ const VALUE_FLAGS: ReadonlySet<string> = new Set([
   "global-review-mode",
   "package",
   "path",
+  "model",
   "role",
   "group-id",
   "reason",

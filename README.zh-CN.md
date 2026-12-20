@@ -277,3 +277,19 @@ skipped）；图表覆盖 = 4 种数据图 + 2 种方法图模板；PDF 重建�
 ## 许可证
 
 [MIT](LICENSE)
+
+### 本机 ChatGPT 订阅（实验性）
+
+仅供单人使用，后端监听 127.0.0.1，使用默认 Pi 目录。在模型设置点击 Sign in with ChatGPT，打开授权链接，本人授权后刷新模型。符合条件的账号可免 API Key，默认或角色模型选 paperteam-chatgpt。列表取账号可见模型与 Pi 目录的交集。额度不足时检查[管理用量](https://chatgpt.com/settings/usage)。退出若未确认远端撤销，请在 ChatGPT 设置断开连接。
+
+本机后端启动后执行下列命令，按需替换占位符并去掉可选方括号。
+
+```powershell
+node cli/dist/index.js chatgpt login
+node cli/dist/index.js chatgpt status --json
+node cli/dist/index.js chatgpt models --json
+node cli/dist/index.js chatgpt select --model <slug> [--role <agent>]
+node cli/dist/index.js chatgpt logout
+```
+
+授权链接请保密。凭据存放在 runtime/pi/agent/auth.json，分享、备份和跨机迁移时排除整个 agent 目录。使用订阅会将提示、稿件上下文及工具结果发送给 OpenAI。store=false 不保证零保留。真实账号验收待完成。[工程记录](docs/research/post-m18-delivery.md)

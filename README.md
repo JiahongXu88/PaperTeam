@@ -327,3 +327,19 @@ in issues.
 ## License
 
 [MIT](LICENSE)
+
+### Local ChatGPT plan (experimental)
+
+On a single-user localhost installation with the default Pi directory, open Model Settings → Sign in with ChatGPT. Follow the OpenAI link, then refresh models. Choose paperteam-chatgpt for the default or individual agents. Eligible users can authorize plan usage without an API key. The picker intersects account visibility with the Pi catalog. Check [usage](https://chatgpt.com/settings/usage) on limits. Sign out here and disconnect in ChatGPT if revocation is unconfirmed.
+
+CLI from the repository root with the local backend running, in PowerShell:
+
+```powershell
+node cli/dist/index.js chatgpt login
+node cli/dist/index.js chatgpt status --json
+node cli/dist/index.js chatgpt models --json
+node cli/dist/index.js chatgpt select --model <slug> [--role <agent>]
+node cli/dist/index.js chatgpt logout
+```
+
+Replace placeholders and omit optional brackets. Keep the login URL private. Tokens live in local runtime/pi/agent/auth.json. Exclude the entire agent directory from sharing, backups and host migration. Requests send prompts, manuscript context and tool results to OpenAI. Responses use store=false, which does not guarantee zero retention. No real-account acceptance yet. See [engineering notes](docs/research/post-m18-delivery.md).

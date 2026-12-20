@@ -24,6 +24,8 @@ const VERSION = "0.1.0";
 const HELP = `paperteam ${VERSION} — PaperTeam 终端审稿与实验材料导入
 
 用法：
+  paperteam chatgpt select --model <slug> [--role <agent>] [--json]
+  paperteam chatgpt login|status|models|logout [--json]
   paperteam doctor [--json]
       检查 Node / 后端可达 / Runtime / 模型配置 / PDF 工具链
 
@@ -99,6 +101,33 @@ export async function main(argv: readonly string[], interruptSignal?: AbortSigna
 
 async function dispatch(command: string, rest: readonly string[], interruptSignal?: AbortSignal): Promise<number> {
   switch (command) {
+    case "chatgpt":
+      return await withClient(rest, new Set(["model","role"]), async (client, _global, flags, args, reporter) => {
+        const op = args[0] ?? "status";
+        if (op === "select" && args.length === 1) {
+          const id = requireStringFlag(flags,"model");
+          const role = optionalStringFlag(flags,"role");
+          const account = await client.postJson<{connected:boolean;models:string[]}>("/api/chatgpt/status",{});
+          if (!account.connected || !account.models.includes(id)) throw new CliError({code:"USAGE",message:"请先登录并从 chatgpt models 选择模型",exitCode:2});
+          const spec = "paperteam-chatgpt/"+id;
+          const path = "/api/settings/model";
+          const {settings} = await client.getJson<{settings:{model?:string;agents:{key:string;override?:string}[]}}>(path);
+          if (role && (!settings.model || !settings.agents.some(a=>a.key===role)))
+            throw new CliError({code:"USAGE",message:"需要默认模型与有效角色 "+settings.agents.map(a=>a.key).join(", "),exitCode:2});
+          const agents = Object.fromEntries(settings.agents.filter(a=>a.override).map(a=>[a.key,a.override]));
+          const saved = await client.putJson<{settings:{model?:string}}>(path,role ? {model:settings.model,agents:{...agents,[role]:spec}} : {model:spec});
+          reporter.info(JSON.stringify({role,spec,effectiveDefault:saved.settings.model}));
+          emitJsonIfRequested(flags,{schemaVersion:"1",command:"chatgpt select",ok:true,error:null,role,spec,effectiveDefault:saved.settings.model},reporter);
+          return 0;
+        }
+        if (args.length > 1 || !["login","logout","models","status"].includes(op))
+          throw new CliError({code:"USAGE",message:"chatgpt login|status|models|logout",exitCode:2});
+        const result = await client.postJson<Record<string, unknown>>("/api/chatgpt/"+op,{});
+        reporter.info(JSON.stringify(result,null,2));
+        const failed = !!result["problem"];
+        emitJsonIfRequested(flags,{schemaVersion:"1",command:"chatgpt "+op,ok:!failed,error:failed ? {code:String(result["problem"]),message:"请检查 ChatGPT 连接和用量"} : null,...result},reporter);
+        return failed ? 1 : 0;
+      });
     case "doctor":
       return await withClient(rest, new Set([]), async (client, _global, flags, _positionals, reporter) => {
         const { exitCode, envelope } = await runDoctor(client, reporter);

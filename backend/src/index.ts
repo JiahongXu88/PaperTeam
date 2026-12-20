@@ -1,3 +1,4 @@
+import { ChatGPTPlan } from "./settings/ChatGPTPlan.js";
 import { ConfigError, loadConfig } from "./config/config.js";
 import { applyEnvFile, findEnvFile } from "./config/envFile.js";
 import { createBackendHttpServer } from "./httpServer.js";
@@ -113,6 +114,8 @@ export async function startBackend(): Promise<void> {
     authPath: join(config.pi.agentDir, "auth.json"),
     modelsPath: join(config.pi.agentDir, "models.json"),
   });
+  const chatgpt = config.host === "127.0.0.1" && config.pi.agentDir === join(config.runtimeRoot,"runtime","pi","agent")
+    ? await ChatGPTPlan.create(modelRuntime,config.pi.agentDir) : undefined;
   // Settings UI 添加的自定义提供商：先于 adapter 解析启动模型注入 Runtime
   const customProviderStore = new CustomProviderStore({
     settingsDir: join(config.runtimeRoot, "settings"),
@@ -508,6 +511,7 @@ export async function startBackend(): Promise<void> {
     skills: skillRegistry,
     skillSummaries,
     modelSettings,
+    chatgpt,
     networkSettings,
     readiness,
   });

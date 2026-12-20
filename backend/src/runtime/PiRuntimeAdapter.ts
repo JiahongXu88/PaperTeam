@@ -970,7 +970,7 @@ export class PiRuntimeAdapter implements AgentRuntime {
     }
     const { provider, modelId } = parsed;
     const modelRuntime = this.modelRuntime!;
-    if (this.startupApiKey !== undefined) {
+    if (this.startupApiKey !== undefined && provider !== "paperteam-chatgpt") {
       // 运行时注入（不落盘）；key 本体不进日志
       await modelRuntime.setRuntimeApiKey(provider, this.startupApiKey);
       this.log(`[pi-runtime] 已注入 ${provider} 的运行时 API Key`);

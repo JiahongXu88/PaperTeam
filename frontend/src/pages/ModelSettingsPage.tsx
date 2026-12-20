@@ -1,3 +1,4 @@
+import { ChatGPTPanel } from "../components/settings/ChatGPTPanel.js";
 import { useState } from "react";
 
 import { ErrorState, Loading } from "../components/common/StateViews.js";
@@ -114,6 +115,7 @@ function ModelSettingsBody({ settings }: { settings: ModelSettingsView }) {
   };
 
   const onProviderChange = (next: string) => {
+    setApiKeyInput("");
     setProviderId(next);
     setModelId("");
     // 换 provider 后通道回到默认（存储的通道绑定按 provider 隔离）
@@ -162,6 +164,7 @@ function ModelSettingsBody({ settings }: { settings: ModelSettingsView }) {
     <div className="page">
       <PageHeader level={2} title="模型设置" sub="配置 Agent 使用的模型与 API Key；保存后新的任务立即使用新配置。优先级：环境变量 > 本地保存。" />
 
+      <ChatGPTPanel />
       <div className="settings-grid">
         <section className="settings-block" aria-label="当前配置">
           <h2 className="panel-title">当前配置</h2>
@@ -231,7 +234,7 @@ function ModelSettingsBody({ settings }: { settings: ModelSettingsView }) {
             {selectedProvider !== undefined ? (
               <span className="field-help">
                 {selectedProvider.modelCount} 个模型
-                {selectedProvider.authConfigured ? "，已有可用凭据" : selectedProvider.apiKeyLoginSupported ? "，需要在下方填写 API Key" : "，只接受环境变量凭据"}
+                {providerId === "paperteam-chatgpt" ? "，使用 ChatGPT 登录" : selectedProvider.authConfigured ? "，已有可用凭据" : selectedProvider.apiKeyLoginSupported ? "，需要在下方填写 API Key" : "，只接受环境变量凭据"}
                 {selectedProvider.source === "custom" ? "；自定义提供商，可在下方编辑" : ""}
               </span>
             ) : (
@@ -281,7 +284,7 @@ function ModelSettingsBody({ settings }: { settings: ModelSettingsView }) {
             </div>
           ) : null}
 
-          <div className="field">
+          {providerId === "paperteam-chatgpt" ? <p>此模型使用 ChatGPT 订阅额度。</p> : <div className="field">
             <label htmlFor="model-api-key">API Key</label>
             <div className="input-group">
               <input
@@ -305,7 +308,7 @@ function ModelSettingsBody({ settings }: { settings: ModelSettingsView }) {
             ) : (
               <span className="field-help">Key 只发往本机 Backend 保存，不会回显，也不会写入浏览器存储。</span>
             )}
-          </div>
+          </div>}
 
           <div className="form-actions settings-actions">
             <button type="button" className="btn" onClick={handleTest} disabled={selectedModel === "" || test.isPending} data-testid="test-connection" title="用当前填写的模型与 Key 发起一次最小调用（不保存）">
@@ -399,7 +402,7 @@ function ModelSettingsBody({ settings }: { settings: ModelSettingsView }) {
               type="button"
               className="btn btn-danger"
               onClick={() => setConfirmClear(true)}
-              disabled={!settings.apiKeyConfigured || settings.apiKeySource !== "stored" || clearKey.isPending}
+              disabled={settings.provider === "paperteam-chatgpt" || !settings.apiKeyConfigured || settings.apiKeySource !== "stored" || clearKey.isPending}
               data-testid="clear-key"
             >
               {clearKey.isPending ? "清除中…" : "清除已保存的 API Key"}
