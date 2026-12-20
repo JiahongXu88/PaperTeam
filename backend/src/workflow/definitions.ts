@@ -10560,7 +10560,7 @@ function reviewAggregateStage(services: WorkflowServices): StageSpec {
       // 只加视图——findings 全量保留，blocking/Gate 语义零变化）
       const priorityViewEnabled = readPriorityView(ctx.state.request);
       const priorityView = priorityViewEnabled ? buildPriorityView(findings) : undefined;
-      const round = countCompletions(ctx.state, "review.aggregate") + 1;
+      const round = await services.reviewArtifacts.nextExistingReviewRound(ctx.projectId);
       const report = {
         schemaVersion: 1,
         kind: "existing_paper_review",
@@ -10570,6 +10570,19 @@ function reviewAggregateStage(services: WorkflowServices): StageSpec {
         runId: ctx.state.runId,
         generatedAt: new Date().toISOString(),
         citationSemanticMode,
+        exportSnapshot: {
+          project: { title: project.title },
+          document: document && {
+            sha256: document.sha256,
+            originalFileName: document.originalFileName,
+            pageCount: document.parse.pageCount,
+            parse: document.parse,
+            sections: document.sections.map(({ sectionId, title }) => ({ sectionId, title })),
+          },
+          references: await services.paper.store.loadReferences<ReferenceEntry>(ctx.projectId),
+          metadataRecords: await services.paper.citationIntegrity.listMetadataRecords(ctx.projectId),
+          calloutCount: (await services.paper.store.loadCallouts(ctx.projectId)).length,
+        },
         paper: {
           title: map?.documentTitle ?? project.title,
           ...(map !== null ? { pageCount: map.pageCount, sections: map.sections.length } : {}),
@@ -10647,7 +10660,9 @@ function reviewAggregateStage(services: WorkflowServices): StageSpec {
       };
     },
     async verifyDod(ctx) {
-      const round = countCompletions(ctx.state, "review.aggregate") + 1;
+      const bound = await services.reviewArtifacts.findExistingReviewByRunId(ctx.projectId, ctx.state.runId);
+      if (!bound) return ["未绑定本轮报告"];
+      const round = bound.round;
       const fileName = services.reviewArtifacts.existingReviewFileName(round);
       return (await services.reviewArtifacts.exists(ctx.projectId, fileName)) ? [] : [`reviews/${fileName} 不存在`];
     },

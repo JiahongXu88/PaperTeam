@@ -9,7 +9,7 @@
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { access, copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
+import { access, writeFile, mkdir, copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -178,6 +178,22 @@ describe.skipIf(!e2eEnabled)("CLI 真实后端 E2E（scripted runtime）", () =>
     const runId = parsed["runId"] as string;
     const projectId = parsed["projectId"] as string;
 
+    const second = await runCli(["review", pdfPath, "--out", join(workDir,"second"), "--wait", "--json"]);
+    const other = JSON.parse(second.stdout).projectId as string;
+    expect(other).not.toBe(projectId);
+    const exp = (id:string, dir:string) => runCli(["review","export","--project",id,"--run",runId,"--out",join(workDir,dir),"--json"]);
+    expect.soft((await exp(other,"wrong")).exitCode).toBe(1);
+    expect.soft(await exists(join(workDir,"wrong")).catch(()=>false)).toBe(false);
+    expect.soft((await exp(projectId,"resume-out")).exitCode).toBe(0);
+    await mkdir(join(workDir,"conflict"));
+    await writeFile(join(workDir,"conflict",runId+".md"),"author");
+    expect.soft((await exp(projectId,"conflict")).exitCode).toBe(1);
+    expect.soft(await exists(join(workDir,"conflict",runId+".json")).catch(()=>false)).toBe(false);
+    const replacement = join(dirname(fixturePdf), "synthetic", "synthetic_en_twocolumn.pdf");
+    const replaced = await runCli(["review", replacement, "--project", projectId, "--replace-paper",
+      "--out", join(workDir, "replaced"), "--wait", "--json"]);
+    expect(replaced.exitCode, replaced.stdout).toBe(0);
+    expect((await exp(projectId, "resume-out")).exitCode).toBe(0);
     // 从另一个目录查询
     const otherDir = await mkdtemp(join(tmpdir(), "paperteam-cli-e2e-alt-"));
     cleanups.push(() => rm(otherDir, { recursive: true, force: true }));

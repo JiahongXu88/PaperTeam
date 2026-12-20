@@ -746,7 +746,6 @@ async function handleRequest(
       }
       await sendExistingReviewMarkdownExport(
         res,
-        services.stack,
         services.orchestrator,
         run.projectId,
         bound.report,
@@ -3717,7 +3716,7 @@ async function handleProjectResourceRoutes(
         // 明确 404：不导出空文件（先运行快速 Review）
         throw new NotFoundError("Review 报告（先运行快速 Review）", projectId);
       }
-      await sendExistingReviewMarkdownExport(res, stack, orchestrator, projectId, report);
+      await sendExistingReviewMarkdownExport(res, orchestrator, projectId, report);
       return true;
     }
     return false;
@@ -4429,51 +4428,24 @@ async function sendImportPdfResult(
  */
 async function sendExistingReviewMarkdownExport(
   res: ServerResponse,
-  stack: ServiceStack,
   orchestrator: WorkflowOrchestrator | undefined,
   projectId: string,
   report: Record<string, unknown>,
   runOverride?: WorkflowState,
 ): Promise<void> {
-  const [project, document, references, metadataRecords, claims, callouts, gate, runs] = await Promise.all([
-    stack.projects.getRequired(projectId),
-    stack.paperStore.loadDocument(projectId),
-    stack.paperStore.loadReferences<Record<string, unknown>>(projectId),
-    stack.citationIntegrity.listMetadataRecords(projectId),
-    stack.citationIntegrity.listClaimRecords(projectId),
-    stack.paperStore.loadCallouts<Record<string, unknown>>(projectId),
-    readLatestQualityGate(stack, projectId),
-    orchestrator?.listRuns(projectId) ?? Promise.resolve([]),
-  ]);
-  const reviewRuns = runs
-    .filter((run) => run.workflowKind === "existing_paper_review")
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  const reportRunId = typeof report["runId"] === "string" ? report["runId"] : undefined;
-  const reviewRun =
-    runOverride ??
-    (reportRunId !== undefined ? reviewRuns.find((run) => run.runId === reportRunId) : undefined) ??
-    reviewRuns[0];
-  const exporter = new ReviewReportExporter();
-  const result = exporter.export({
-    report: report as never,
-    // 报告按轮记录模式：off 轮不展示历史 claim records（按轮隔离）
-    citationSemanticMode: isCitationSemanticMode(report["citationSemanticMode"])
-      ? report["citationSemanticMode"]
-      : undefined,
-    project: { title: project.title },
-    document:
-      document !== null
-        ? {
-            originalFileName: document.originalFileName,
-            pageCount: document.parse.pageCount,
-            parse: document.parse,
-            sections: document.sections.map((s) => ({ sectionId: s.sectionId, title: s.title })),
-          }
-        : null,
-    references: references as never[],
-    metadataRecords,
-    claims,
-    calloutCount: callouts.length,
+  type ExportInput = Parameters<ReviewReportExporter["export"]>[0];
+  const frozen = report["exportSnapshot"] as Pick<ExportInput, "project" | "document" | "references" | "metadataRecords" | "calloutCount"> | undefined;
+  const integrity = report["citationIntegrity"] as { citationClaims?: ExportInput["claims"] } | undefined;
+  const reviewRun = runOverride ?? (typeof report["runId"] === "string"
+    ? (await orchestrator?.listRuns(projectId))?.find(r => r.runId === report["runId"]) : undefined);
+  const result = new ReviewReportExporter().export({
+    report: report as ExportInput["report"],
+    project: frozen?.project ?? { title: "未知" },
+    document: frozen?.document ?? null,
+    references: frozen?.references ?? [],
+    metadataRecords: frozen?.metadataRecords ?? [],
+    claims: integrity?.citationClaims ?? [],
+    calloutCount: frozen?.calloutCount ?? 0,
     run:
       reviewRun !== undefined
         ? {
@@ -4489,8 +4461,9 @@ async function sendExistingReviewMarkdownExport(
             })),
           }
         : null,
-    gate,
+    gate: null,
   });
+  if (!frozen) result.markdown = "> 历史报告未冻结稿件及引用附件，下列附件计数为占位，实际未知。\\n\\n" + result.markdown;
   res.statusCode = 200;
   res.setHeader("Content-Type", "text/markdown; charset=utf-8");
   res.setHeader("Cache-Control", "no-store");
@@ -4563,27 +4536,6 @@ async function buildReviewDigest(stack: ServiceStack, projectId: string): Promis
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/** 最新 Quality Gate 报告（quality-gate-r*.json；无则 null——快速 Review 默认不含 Gate） */
-async function readLatestQualityGate(
-  stack: ServiceStack,
-  projectId: string,
-): Promise<{ passed: boolean; reasons: string[]; rules: Array<{ rule: string; passed: boolean; detail: string }> } | null> {
-  const rounds = await stack.reviewArtifacts.gateRounds(projectId);
-  const latest = rounds[0];
-  if (latest === undefined) {
-    return null;
-  }
-  const artifact = await stack.reviewArtifacts.loadGate(projectId, latest);
-  if (artifact === null) {
-    return null;
-  }
-  return {
-    passed: artifact.gate.passed,
-    reasons: artifact.gate.reasons,
-    rules: artifact.gate.rules,
-  };
 }
 
 /** 读取创建/更新项目时的研究定位字段 */

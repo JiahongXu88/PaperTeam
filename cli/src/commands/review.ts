@@ -11,7 +11,7 @@ import { ApiError, type BackendClient } from "../client.js";
 import { CliError, EXIT_FAILURE, EXIT_HITL, EXIT_REPORT_UNAVAILABLE, EXIT_USAGE } from "../errors.js";
 import { buildOk, type JsonEnvelope, type Reporter } from "../output.js";
 import { loadPdfInput } from "../pdfio.js";
-import { ensureDirectory, writeFileProtected } from "../writeout.js";
+import { ensureDirectory, writeReportPair } from "../writeout.js";
 import { DEFAULT_WAIT_TIMEOUT_S, waitInterruptedError, waitForTerminalStatus } from "../wait.js";
 
 export interface ReviewOptions {
@@ -175,6 +175,10 @@ export async function exportRunReport(
     }
     throw error;
   }
+  if (reportResponse.runId !== input.runId || reportResponse.projectId !== input.projectId ||
+      (reportResponse.report !== null && reportResponse.report["runId"] !== input.runId)) {
+    throw new CliError({ code: "BACKEND_ERROR", message: "报告与指定项目或 run 不匹配", exitCode: EXIT_FAILURE });
+  }
   if (reportResponse.report === null) {
     throw new CliError({
       code: "REPORT_NOT_BOUND",
@@ -190,8 +194,7 @@ export async function exportRunReport(
   const outDir = await ensureDirectory(input.outDir, cwd);
   const jsonPath = `${outDir}/${input.runId}.json`;
   const mdPath = `${outDir}/${input.runId}.md`;
-  const jsonWrite = await writeFileProtected(jsonPath, `${JSON.stringify(report, null, 2)}\n`, cwd);
-  const mdWrite = await writeFileProtected(mdPath, markdown, cwd);
+  const [jsonWrite, mdWrite] = await writeReportPair(jsonPath, JSON.stringify(report, null, 2) + "\n", mdPath, markdown);
   input.reporter.info(`报告已导出：${mdWrite.absolutePath}`);
   input.reporter.info(`结构化数据：${jsonWrite.absolutePath}`);
 

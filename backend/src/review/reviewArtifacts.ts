@@ -259,6 +259,10 @@ export class ReviewArtifactStore {
     return this.readJson<ReviewCoverageSummary>(projectId, this.reviewCoverageFileName(round));
   }
 
+  async nextExistingReviewRound(projectId: string): Promise<number> {
+    return ((await this.rounds(projectId, EXISTING_REVIEW_PATTERN))[0] ?? 0) + 1;
+  }
+
   async saveExistingReview(projectId: string, round: number, report: unknown): Promise<string> {
     const fileName = this.existingReviewFileName(round);
     await writeJsonAtomic(join(this.projects.reviewsDir(projectId), fileName), report);

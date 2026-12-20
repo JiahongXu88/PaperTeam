@@ -1,0 +1,3 @@
+# Post-M18 engineering ledger
+
+M19.1 PARTIAL. At a08b498 the scripted real HTTP backend failed four CLI assertions (wrong identity, directory created, replay conflict, orphan JSON). After changes cli/test/e2e.realBackend.test.ts passed 3/3 including two projects, replacement PDF and re-export into the original directory. CLI suite 40/40 before adding replacement. Aggregate snapshots exclude mutable latest Gate. Legacy attachments unknown. Filesystem hard links required. Rollback covers caught errors, not power loss. Recovery via runs status and review export assumes receipt of run ID. Lost POST response deduplication pending. No live model or private data.

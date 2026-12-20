@@ -699,7 +699,7 @@ export class ReviewReportExporter {
         push(`| ${esc(stage.stageId)} | ${stage.status === "completed" ? "完成" : stage.status} | ${ms !== undefined ? `${(ms / 1000).toFixed(1)}s` : "—"} |`);
       }
     }
-    push("", "---", "", `*报告版本：v${REVIEW_EXPORT_VERSION}；生成于 ${new Date().toISOString()}。本报告不含 API Key、模型提示词与内部路径。*`);
+    push("", "---", "", `*报告版本：v${REVIEW_EXPORT_VERSION}；生成于 ${report.generatedAt}。本报告不含 API Key、模型提示词与内部路径。*`);
 
     return { markdown: lines.join("\n"), fileName };
   }
