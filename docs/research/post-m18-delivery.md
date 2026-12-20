@@ -22,3 +22,11 @@ M19.1 follow-up. CLI persists a fingerprint and random request ID before submiss
 ChatGPT follow-up. Signed local fixture forces renewal, verifies rotated revocation token, 429 handling and recovery. Component test exercises consent link and logout. CLI chatgpt test sends a fixed OK probe only on explicit invocation, reports success only for a complete OK. Real account tests remain pending.
 M22 thesis UI. Reproduced hidden thesis scope concerns in HitlPanel because duplicate outline case shadowed the thesis branch. Removed duplicate. Twenty-four HITL component tests passed including the regression. Full thesis author workflow pending.
 CLI resume follow-up. Local TeX E2E reached awaiting_input with apply_once, rejected a stale decision and resumed with cancel, then exercised idempotent cancel. No approval supplied. apply_once is an improvement policy and does not isolate the entire workflow to language.
+
+## Subscription usability follow-up
+
+Pi 1.10.0 covers the previously absent Astra, Sol and Terra entries. A real signed-in account returned nine visible models, all selectable after the upgrade. A single fixed OK request through the CLI to gpt-6.3-astra completed in 2.837 s. No manuscript or research material was submitted. This verifies connectivity only. Production tool use, quota exhaustion and evaluation with real papers remain separate checks.
+
+For releases unknown to Pi, the backend accepts compatible text models using the account's reported window, modalities and supported reasoning levels. No arbitrary instructions or endpoints from discovery are used. The output reserve is a local estimate. Subscription usage counts toward plan limits even when no dollar price is available. Missing or restricted capabilities are shown separately.
+
+A startup trial exposed a credential lifecycle issue. Pi reports no OAuth provider before registration. Startup no longer clears bindings based on that signal. Isolated regressions cover cold restart with refresh, sign-out, and signing in with another subject. A local Chrome test used simulated grants and responses to exercise discovery, selection, a connection test, saving and switching. CLI tests covered preservation of specific role choices and explicit removal of overrides. The Windows launcher started both services and used the existing local HTTP proxy only for ChatGPT.

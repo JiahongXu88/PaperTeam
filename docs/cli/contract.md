@@ -177,7 +177,7 @@ M18.2 增补 `paperteam experiments …`（见 `docs/cli/experiment-directory.md
 
 - review --submission 请求全局审稿、完整引用语义模式与优先视图，最多 80 节，服从更低的服务端配置。与独立模式开关互斥。检查 reviewModes、未排期章节和引用记录。扫描图、跨页表及曲线未自动核查。
 - review --project ID --review-evidence numeric|method|both 绑定当前有效版本。变化时拒绝聚合，显式新审请用 --again。查看 evidenceAudit，未发现冲突不代表核实通过。
-- chatgpt login 输出临时浏览器链接。本人授权后查 chatgpt status 和 chatgpt models。chatgpt test --model SLUG 消耗额度，仅发送固定 OK 测试。chatgpt select --model SLUG [--role ROLE] 写入模型设置，角色选择需要已有默认模型。chatgpt logout 清除本地会话。远程撤销失败需在 ChatGPT 设置断开。
+- chatgpt login 自动请求打开本机浏览器。--no-open 只给链接，--json 默认不弹窗，Agent 可用 --open --json。不要记录或转发临时链接。本人授权后查 chatgpt status 和 chatgpt models。chatgpt test --model SLUG 消耗额度，仅发送固定 OK 测试。chatgpt select --model SLUG [--role ROLE] 写入模型设置，角色选择需要已有默认模型。chatgpt logout 清除本地会话。远程撤销失败需在 ChatGPT 设置断开。
 - egress 获取配置摘要。启动后端前设置 PAPERTEAM_RESEARCH_EGRESS=deny 只禁用集中注入的学术检索客户端，不封锁模型、OAuth 或外部工具。handoff REPORT.json 仅读本机文件，输出固定计数摘要。完整报告包含正文和对账材料，应按稿件保密等级处理。
 - runs cancel RUN 明确取消。runs resume RUN DECISION.json 接受作者填写的 UTF-8 文件，包含 runId、stageId、updatedAt、decision 和可选 payload。先读 runs status RUN。按 awaiting.stageId、updatedAt 和该节点可用选项填写，不可委托 Agent 批准。
 - manuscript import-latex ZIP 创建项目。其余 manuscript 操作后接项目 ID。comment FILE 录入单条 UTF-8 外审意见，comments 查看，review 独立审稿，improve [suggest_only|apply_once] 启动改进并按节点等待作者，journal JOURNAL TYPE 评估期刊，visual 检查视觉，versions 查看历史，compare FROM TO 比较，restore REV 以历史内容创建修订，gate 重评，build 构建 Draft，artifacts 列表，download ID FILE 下载 PDF。apply_once 允许作者选择一次语言润色，不保证其他工作流步骤仅处理语言。主动操作不自动重试，断连后应先查状态。Gate 命令成功表示取得结果，必须另读其判定。
@@ -212,4 +212,10 @@ Set-Location D:\Projects\PaperTeam
 .\scripts\start-chatgpt-proxy.ps1
 ```
 
-也可在启动后端前显式设置 PAPERTEAM_CHATGPT_PROXY 为 http://127.0.0.1:端口。仅供 PaperTeam ChatGPT 登录、刷新、验签、撤销、模型发现和 Responses 使用。代理可观察目标和连接元数据。保持 TLS 校验，失败不回退直连。脚本不改 Windows 配置，不接管其他提供商、研究检索或本机回调。常规启动不读取系统代理设置。仅在本人授权后使用 chatgpt test 进行实际推理。
+也可在启动后端前显式设置 PAPERTEAM_CHATGPT_PROXY 为 http://127.0.0.1:端口。仅供 PaperTeam ChatGPT 登录、刷新、验签、撤销、模型发现和 Responses 使用。代理可观察目标和连接元数据。保持 TLS 校验，失败不回退直连。脚本不改 Windows 配置，不接管其他提供商、研究检索或本机回调。Windows 的 npm run dev 默认读取已启用的单一本机 HTTP 代理，只传给 ChatGPT 后端。显式 PAPERTEAM_CHATGPT_PROXY 优先。PAPERTEAM_CHATGPT_SYSTEM_PROXY=0 可关闭自动检测。脚本默认启动前后端，用 -BackendOnly 只启动后端。仅在本人授权后使用 chatgpt test 进行实际推理。
+
+### 账号和角色
+
+- 登录或换号时，browserLaunched 仅表示已请求系统打开浏览器。以 status 的 connected、busy 和 problem 确认结果。switch 会先退出，取消或授权失败不会恢复旧会话。logout 移除本机绑定，保持主机标识。每次只激活一个账号。远端撤销未确认时先在 ChatGPT 设置断开连接。
+- models 刷新账号列表。accountModelCount 为可见总数，models 是可选择的 ID，liveModels 是其中按在线参数注册的子集，unavailable 列出其余 ID 和原因。新型号优先复用 Pi 已知规格，目录缺项时按 OpenAI 当前上下文、文字或图像输入、兼容推理档位注册。只采用声明式参数，不执行返回的指令。缺少必要规格或需要新协议时仍可能要升级。在线识别的输出预留采用现有上下文预算公式，不代表官方最大输出。无 API 价格时以 0 记账，不代表免费，调用数和 token 仍计入预算。
+- select --model ID 只修改默认模型，warning 说明保留的角色设置。--role KEY 只改指定角色。--all-roles 清空单独配置，七个文字角色跟随默认模型。两者互斥。effectiveDefault 和 effectiveRoles 给出生效结果。单独设置的视觉模型另管。环境变量锁定不同默认值时拒绝覆盖。

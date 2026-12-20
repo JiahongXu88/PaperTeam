@@ -129,6 +129,8 @@ caption / 未引用资产 / 表格数值一致性 / caption-引用错配）；�
 
 ## 快速开始
 
+[用 ChatGPT 账号登录](#用-chatgpt-账号登录)
+
 已在 Windows 11 + Node 22/24/25 完整验证；Linux 由 CI 与 Docker 镜像覆盖
 （单机单用户）。
 
@@ -140,7 +142,7 @@ npm run doctor        # 环境自检：Node / 依赖 / PDF 工具链
 npm run dev           # backend :3000 + 工作台 :5173
 ```
 
-浏览器打开 <http://localhost:5173>，到 **设置 → 模型设置** 配置 Provider /
+使用 API Key 时，浏览器打开 <http://localhost:5173>，到 **设置 → 模型设置** 配置 Provider /
 Model / API Key（Key 只保存在本机 `~/.paperteam`，任何接口不回显）。不配置
 模型应用也能启动；Agent 调用会返回结构化失败，不会伪造成功。
 
@@ -183,6 +185,42 @@ paperteam experiments inspect-dir "D:\PaperData\submission-01" --json
 [CLI 运行契约](docs/cli/contract.md) ·
 [实验材料目录与 Agent 协作](docs/cli/experiment-directory.md)。
 Web UI 保持完全可用。
+
+## 用 ChatGPT 账号登录
+
+已有符合条件的 ChatGPT 订阅？在自己的电脑上运行上面的 `npm run dev`，网页和后台会一起启动，无需另填 API Key。Windows 上会为 ChatGPT 使用系统已启用的单一本机 HTTP 代理。请确认该代理可信。[网络选项与故障排查](docs/cli/contract.md#chatgpt-network)
+
+1. 打开[模型设置](http://localhost:5173/settings/model)，点击 **Sign in with ChatGPT**。浏览器会打开 OpenAI 授权页。没有弹出时点备用链接。
+2. 用自己的账号确认授权，回到 PaperTeam 等待 **已连接**。点击 **刷新可用模型**，选中想用的模型。新型号通常只需刷新，标有“在线识别”的型号来自账号返回的配置。信息不全或使用受限时会列出原因。
+3. 点击 **测试连接**。看到 **连接正常** 后再保存。测试只发一条固定消息，会使用少量订阅额度。
+4. 若要让写作、审稿等所有角色使用同一个模型，勾选 **保存时清除角色单独设置** 再保存。不勾选时，单独设置过的角色保持原模型。独立视觉模型不受影响。
+5. 要换账号，点 **更换账号** 并确认。旧会话会先退出。取消新授权后需重新登录。退出后若提示撤销失败，请到 ChatGPT 设置断开原连接。
+
+### 让 Agent 使用 CLI
+
+从仓库根目录另开终端。已安装全局命令时可将 `node cli/dist/index.js` 换成 `paperteam`。普通登录命令会尝试打开浏览器。使用 Agent 时建议运行下面的命令，授权由本人完成。
+
+```powershell
+npm --prefix cli run build
+node cli/dist/index.js chatgpt login --open --json
+node cli/dist/index.js chatgpt status --json
+node cli/dist/index.js chatgpt models --json
+```
+
+确认列表中有目标型号后，按需测试、保存。下面第二行会清除所有文字角色的单独配置。只想更改默认模型时去掉 `--all-roles`。查看返回的 `effectiveRoles` 确认各角色实际使用的模型。
+
+```powershell
+node cli/dist/index.js chatgpt test --model gpt-6.3-astra --json
+node cli/dist/index.js chatgpt select --model gpt-6.3-astra --all-roles --json
+```
+
+`chatgpt switch` 更换账号，`chatgpt logout` 退出。授权链接不要分享。备份或迁移项目时排除整个 `runtime/pi/agent` 目录。任务提示、稿件片段和工具结果会发送至 OpenAI，请先确认材料权限和[用量](https://chatgpt.com/settings/usage)。请求关闭存储不保证服务端零保留。
+
+### 审稿与稿件命令
+
+见 [CLI 契约](docs/cli/contract.md) 和 node cli/dist/index.js --help。相同请求和输出目录默认恢复原 run，重新审稿使用 --again。--submission 请求全局、引用语义 full 和优先视图，最多 80 节，请检查实际覆盖。已有项目可用 --review-evidence numeric、method 或 both 绑定当前作者确认材料。视觉解读和全部断言核验仍待完成。
+
+本人授权后才使用 chatgpt test --model SLUG，固定连接测试会消耗额度。manuscript 子命令支持 LaTeX ZIP 导入、外审意见、审稿、受控改进、期刊评估、视觉检查、版本比较与恢复、Gate、Draft 和 PDF 下载。作者决定仍须本人完成。egress 查看配置，PAPERTEAM_RESEARCH_EGRESS=deny 只限制集中注入的研究客户端。handoff 从本地审稿 JSON 生成计数摘要。
 
 ## 工作原理
 
@@ -277,27 +315,3 @@ skipped）；图表覆盖 = 4 种数据图 + 2 种方法图模板；PDF 重建�
 ## 许可证
 
 [MIT](LICENSE)
-
-### 本机 ChatGPT 订阅（实验性）
-
-仅供单人使用，后端监听 127.0.0.1，使用默认 Pi 目录。在模型设置点击 Sign in with ChatGPT，打开授权链接，本人授权后刷新模型。符合条件的账号可免 API Key，默认或角色模型选 paperteam-chatgpt。列表取账号可见模型与 Pi 目录的交集。额度不足时检查[管理用量](https://chatgpt.com/settings/usage)。退出若未确认远端撤销，请在 ChatGPT 设置断开连接。
-
-本机后端启动后执行下列命令，按需替换占位符并去掉可选方括号。
-
-登录前可用 `paperteam chatgpt check` 检查公开身份配置和验签公钥。Windows 已启用可信本机 HTTP 代理时，可从仓库根用 `.\scripts\start-chatgpt-proxy.ps1` 启动后端，仅给 ChatGPT 提供商使用。详见 [CLI 排障](docs/cli/contract.md#chatgpt-network)。
-
-```powershell
-node cli/dist/index.js chatgpt login
-node cli/dist/index.js chatgpt status --json
-node cli/dist/index.js chatgpt models --json
-node cli/dist/index.js chatgpt select --model <slug> [--role <agent>]
-node cli/dist/index.js chatgpt logout
-```
-
-授权链接请保密。凭据存放在 runtime/pi/agent/auth.json，分享、备份和跨机迁移时排除整个 agent 目录。使用订阅会将提示、稿件上下文及工具结果发送给 OpenAI。store=false 不保证零保留。真实账号验收待完成。[工程记录](docs/research/post-m18-delivery.md)
-
-### 审稿与稿件命令
-
-见 [CLI 契约](docs/cli/contract.md) 和 node cli/dist/index.js --help。相同请求和输出目录默认恢复原 run，重新审稿使用 --again。--submission 请求全局、引用语义 full 和优先视图，最多 80 节，请检查实际覆盖。已有项目可用 --review-evidence numeric、method 或 both 绑定当前作者确认材料。视觉解读和全部断言核验仍待完成。
-
-本人授权后才使用 chatgpt test --model SLUG，固定连接测试会消耗额度。manuscript 子命令支持 LaTeX ZIP 导入、外审意见、审稿、受控改进、期刊评估、视觉检查、版本比较与恢复、Gate、Draft 和 PDF 下载。作者决定仍须本人完成。egress 查看配置，PAPERTEAM_RESEARCH_EGRESS=deny 只限制集中注入的研究客户端。handoff 从本地审稿 JSON 生成计数摘要。

@@ -93,6 +93,8 @@ function ModelSettingsBody({ settings }: { settings: ModelSettingsView }) {
   const [apiChannel, setApiChannel] = useState<ApiChannel>(settings.apiChannel ?? "coding_plan");
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [showKey, setShowKey] = useState(false);
+  const [allRoles, setAllRoles] = useState(false);
+  const overrides = settings.agents?.filter(agent => agent.override) ?? [];
   const [confirmClear, setConfirmClear] = useState(false);
 
   const providersQuery = useModelOptions();
@@ -116,6 +118,7 @@ function ModelSettingsBody({ settings }: { settings: ModelSettingsView }) {
 
   const onProviderChange = (next: string) => {
     setApiKeyInput("");
+    setAllRoles(false);
     setProviderId(next);
     setModelId("");
     // 换 provider 后通道回到默认（存储的通道绑定按 provider 隔离）
@@ -136,10 +139,11 @@ function ModelSettingsBody({ settings }: { settings: ModelSettingsView }) {
     save.mutate(
       {
         model: selectedModel,
+        ...(allRoles && !settings.envOverride && overrides.length ? {agents:{}} : {}),
         ...(typedKey !== "" ? { apiKey: typedKey } : {}),
         ...(channelSupported ? { apiChannel } : {}),
       },
-      { onSuccess: () => setApiKeyInput("") },
+      { onSuccess: () => { setApiKeyInput(""); setAllRoles(false); } },
     );
   };
 
@@ -164,7 +168,11 @@ function ModelSettingsBody({ settings }: { settings: ModelSettingsView }) {
     <div className="page">
       <PageHeader level={2} title="模型设置" sub="配置 Agent 使用的模型与 API Key；保存后新的任务立即使用新配置。优先级：环境变量 > 本地保存。" />
 
-      <ChatGPTPanel />
+      <ChatGPTPanel onPick={id => {
+        onProviderChange("paperteam-chatgpt");
+        setModelId(id);
+        document.getElementById("model-provider")?.scrollIntoView?.({block:"center"});
+      }} />
       <div className="settings-grid">
         <section className="settings-block" aria-label="当前配置">
           <h2 className="panel-title">当前配置</h2>
@@ -310,6 +318,14 @@ function ModelSettingsBody({ settings }: { settings: ModelSettingsView }) {
             )}
           </div>}
 
+          {overrides.length > 0 && <div className="note">
+            <p>{overrides.length} 个角色单独指定了模型。只保存默认模型时，这些角色仍使用原设置。</p>
+            {!settings.envOverride && <label>
+              <input type="checkbox" checked={allRoles} onChange={e=>setAllRoles(e.target.checked)} />
+              保存时清除角色单独设置，让全部角色跟随默认模型
+            </label>}
+            {overrides.map(agent => <div key={agent.key}>{agent.key} · {agent.effective ?? agent.override}</div>)}
+          </div>}
           <div className="form-actions settings-actions">
             <button type="button" className="btn" onClick={handleTest} disabled={selectedModel === "" || test.isPending} data-testid="test-connection" title="用当前填写的模型与 Key 发起一次最小调用（不保存）">
               {test.isPending ? "测试中…" : "测试连接"}
@@ -327,7 +343,7 @@ function ModelSettingsBody({ settings }: { settings: ModelSettingsView }) {
           {save.isSuccess ? (
             <p className="note note-success" role="status" data-testid="save-success">
               <span>
-                <span className="note-mark">✓</span> 已保存{settings.envOverride ? "。当前进程仍以环境变量为准，本地配置在环境变量不存在时生效" : "，新的 Agent 任务将使用新配置"}。
+                <span className="note-mark">✓</span> 已保存{settings.envOverride ? "。当前进程仍以环境变量为准，本地配置在环境变量不存在时生效" : "，跟随默认模型的角色将在新任务中使用此配置"}。
               </span>
             </p>
           ) : null}

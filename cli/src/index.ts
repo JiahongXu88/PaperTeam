@@ -6,6 +6,7 @@
  * --json 模式 stdout 仅一个 JSON 对象（含错误）；诊断走 stderr。
  */
 
+import { openAuthorization, validAuthorizationLink } from "./commands/chatgptBrowser.js";
 import { manuscript, changeRun } from "./commands/manuscript.js";
 import { ApiError, BackendClient, resolveBaseUrl } from "./client.js";
 import { CliError } from "./errors.js";
@@ -26,8 +27,9 @@ const HELP = `paperteam ${VERSION} — PaperTeam 终端审稿与实验材料导�
 
 用法：
   paperteam chatgpt test --model <slug> [--json]  使用本人额度发送一次合成连接测试
-  paperteam chatgpt select --model <slug> [--role <agent>] [--json]
-  paperteam chatgpt login|status|models|logout|check [--json]
+  paperteam chatgpt select --model <slug> [--role <agent>|--all-roles] [--json]  后者清除角色单独设置，全部跟随默认
+  paperteam chatgpt login|switch [--open|--no-open] [--json]  switch 先退出当前账号
+  paperteam chatgpt status|models|logout|check [--json]
   paperteam egress [--json]
   paperteam handoff <report.json> [--json]
   paperteam doctor [--json]
@@ -119,13 +121,23 @@ export async function main(argv: readonly string[], interruptSignal?: AbortSigna
 async function dispatch(command: string, rest: readonly string[], interruptSignal?: AbortSignal): Promise<number> {
   switch (command) {
     case "chatgpt":
-      return await withClient(rest, new Set(["model","role"]), async (client, _global, flags, args, reporter) => {
+      return await withClient(rest, new Set(["model","role","all-roles","open","no-open"]), async (client, _global, flags, args, reporter) => {
         const op = args[0] ?? "status";
+        const browserOp = op === "login" || op === "switch";
+        const allRoles = hasFlag(flags,"all-roles");
+        if (["open","no-open","all-roles"].some(key=>flags.has(key) && !hasFlag(flags,key)) ||
+            (flags.has("open") && flags.has("no-open")) ||
+            (!browserOp && (flags.has("open") || flags.has("no-open"))) ||
+            (op !== "select" && (flags.has("role") || allRoles)) ||
+            (allRoles && flags.has("role")) ||
+            (op !== "select" && op !== "test" && flags.has("model")))
+          throw new CliError({code:"USAGE",message:"请检查登录和角色选项，--role 与 --all-roles 不能同时使用",exitCode:2});
         if ((op === "select" || op === "test") && args.length === 1) {
-          const id = requireStringFlag(flags,"model");
+          const id = requireStringFlag(flags,"model").trim().toLowerCase();
           const role = optionalStringFlag(flags,"role");
-          const account = await client.postJson<{connected:boolean;models:string[]}>("/api/chatgpt/status",{});
-          if (!account.connected || !account.models.includes(id)) throw new CliError({code:"USAGE",message:"请先登录并从 chatgpt models 选择模型",exitCode:2});
+          const account = await client.postJson<{connected:boolean;models:string[];unavailable?:{id:string;message:string}[]}>("/api/chatgpt/status",{});
+          if (!account.connected) throw new CliError({code:"USAGE",message:"请先运行 paperteam chatgpt login",exitCode:2});
+          if (!account.models.includes(id)) throw new CliError({code:"USAGE",message:account.unavailable?.find(m=>m.id===id)?.message ?? "账号列表中没有此模型，请运行 paperteam chatgpt models 刷新后再选择",exitCode:2});
           const spec = "paperteam-chatgpt/"+id;
           const path = "/api/settings/model";
           if (op==="test"){
@@ -135,19 +147,43 @@ async function dispatch(command: string, rest: readonly string[], interruptSigna
             emitJsonIfRequested(flags,{schemaVersion:"1",command:"chatgpt test",ok:result.ok,error:result.ok ? null : {code:result.code ?? "BACKEND_ERROR",message:"连接测试失败，请核对授权、模型及额度"},...summary},reporter);
             return result.ok ? 0 : 1;
           }
-          const {settings} = await client.getJson<{settings:{model?:string;agents:{key:string;override?:string}[]}}>(path);
+          type Settings = {model?:string;savedModel?:string;envOverride?:boolean;agents:{key:string;override?:string;effective?:string}[]};
+          const {settings} = await client.getJson<{settings:Settings}>(path);
+          if (!role && settings.envOverride && settings.model !== spec)
+            throw new CliError({code:"USAGE",message:"默认模型由环境变量 PAPERTEAM_PI_MODEL 指定。请先取消该设置并重启，未修改任何角色。",exitCode:2});
           if (role && (!settings.model || !settings.agents.some(a=>a.key===role)))
             throw new CliError({code:"USAGE",message:"需要默认模型与有效角色 "+settings.agents.map(a=>a.key).join(", "),exitCode:2});
           const agents = Object.fromEntries(settings.agents.filter(a=>a.override).map(a=>[a.key,a.override]));
-          const saved = await client.putJson<{settings:{model?:string}}>(path,role ? {model:settings.model,agents:{...agents,[role]:spec}} : {model:spec});
-          reporter.info(JSON.stringify({role,spec,effectiveDefault:saved.settings.model}));
-          emitJsonIfRequested(flags,{schemaVersion:"1",command:"chatgpt select",ok:true,error:null,role,spec,effectiveDefault:saved.settings.model},reporter);
+          const saved = await client.putJson<{settings:Settings}>(path,role
+            ? {model:settings.savedModel ?? settings.model,agents:{...agents,[role]:spec}}
+            : {model:spec,...(allRoles ? {agents:{}} : {})});
+          const effectiveRoles = Object.fromEntries(saved.settings.agents.map(a=>[a.key,a.effective]));
+          const retained = saved.settings.agents.filter(a=>a.override && a.effective!==spec).map(a=>a.key);
+          const warning = !role && retained.length ? retained.length+" 个角色仍使用单独指定的模型。要全部切换，请加 --all-roles。" : undefined;
+          const applied = role ? effectiveRoles[role]===spec : saved.settings.model===spec &&
+            (!allRoles || saved.settings.agents.every(a=>a.effective===spec && !a.override));
+          const fields = {role,spec,effectiveDefault:saved.settings.model,effectiveRoles,warning};
+          reporter.info(JSON.stringify(fields,null,2));
+          if (!applied) throw new CliError({code:"BACKEND_ERROR",message:"保存后的实际模型与选择不一致，请检查模型设置",exitCode:1});
+          emitJsonIfRequested(flags,{schemaVersion:"1",command:"chatgpt select",ok:true,error:null,...fields},reporter);
           return 0;
         }
-        if (args.length > 1 || !["login","logout","models","status","check"].includes(op))
-          throw new CliError({code:"USAGE",message:"chatgpt login|status|models|logout|check",exitCode:2});
+        if (args.length > 1 || !["login","switch","logout","models","status","check"].includes(op))
+          throw new CliError({code:"USAGE",message:"chatgpt login|switch|status|models|logout|check",exitCode:2});
         const result = await client.postJson<Record<string, unknown>>("/api/chatgpt/"+op,{});
-        reporter.info(JSON.stringify(result,null,2));
+        if (browserOp && typeof result.url === "string") {
+          if (!validAuthorizationLink(client.baseUrl,result.url))
+            throw new CliError({code:"BACKEND_ERROR",message:"登录地址异常，请检查本机后端",exitCode:1});
+          const shouldOpen = hasFlag(flags,"open") || (!reporter.json && !hasFlag(flags,"no-open"));
+          if (shouldOpen) {
+            result.browserLaunched = await openAuthorization(client.baseUrl,result.url);
+            if (result.browserLaunched) delete result.url;
+          }
+          reporter.info(result.browserLaunched
+            ? "已请求浏览器打开授权页，请在 3 分钟内确认。完成后运行 paperteam chatgpt status。"
+            : "请在本机浏览器打开以下临时链接，3 分钟内确认。请勿转发。");
+        }
+        if (!result.browserLaunched) reporter.info(JSON.stringify(result,null,2));
         const failed = !!result["problem"];
         emitJsonIfRequested(flags,{schemaVersion:"1",command:"chatgpt "+op,ok:!failed,error:failed ? {code:String(result["problem"]),message:op==="check"?"请检查后端到 OpenAI 的网络连接":"请检查 ChatGPT 连接和用量"} : null,...result},reporter);
         return failed ? 1 : 0;

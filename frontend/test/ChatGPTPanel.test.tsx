@@ -53,3 +53,19 @@ it.each([true, false])("opens only the official authorization page in the reserv
     }
   } finally { open.mockRestore(); post.mockRestore(); }
 });
+
+it("shows missing capabilities and picks a live model without saving", async () => {
+  const post = vi.spyOn(apiClient,"post").mockResolvedValue({
+    connected:true,busy:false,models:["future-sol"],accountModelCount:2,liveModels:["future-sol"],
+    unavailable:[{id:"missing",name:"missing",message:"暂缺上下文配置"}],
+  });
+  const pick=vi.fn();
+  try {
+    renderWithProviders(<ChatGPTPanel onPick={pick}/>);
+    fireEvent.click(await screen.findByText(/future-sol · 在线识别/));
+    expect(pick).toHaveBeenCalledWith("future-sol");
+    expect(screen.getByText(/missing 暂不可选/)).toBeInTheDocument();
+    expect(screen.getByText("更换账号")).toBeInTheDocument();
+    expect(post).toHaveBeenCalledTimes(1);
+  } finally { post.mockRestore(); }
+});

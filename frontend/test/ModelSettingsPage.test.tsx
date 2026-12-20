@@ -643,3 +643,15 @@ describe("ModelSettingsPage：Z.AI API 通道", () => {
     expect(screen.getByTestId("test-result")).toHaveTextContent("thinking type disabled");
   });
 });
+
+it("shows role overrides and clears them only when explicitly requested",async () => {
+  mockApi({settings:{agents:[{key:"academicReviewer",override:"anthropic/claude-opus-x",source:"agent_override",effective:"anthropic/claude-opus-x"}]}});
+  vi.mocked(saveModelSettings).mockResolvedValue({...storedSettings});
+  renderWithProviders(<ModelSettingsPage/>);
+  const check = await screen.findByLabelText(/让全部角色跟随默认模型/);
+  expect(check).not.toBeChecked();
+  expect(screen.getByText(/1 个角色单独指定了模型/)).toBeInTheDocument();
+  fireEvent.click(check);
+  fireEvent.click(screen.getByTestId("save-model"));
+  await waitFor(()=>expect(saveModelSettings).toHaveBeenCalledWith(expect.objectContaining({agents:{}})));
+});

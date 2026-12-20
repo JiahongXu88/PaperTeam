@@ -154,12 +154,31 @@ function stopChild(child) {
 }
 
 /** 双子进程编排：任一退出（含 Ctrl+C）→ 停掉另一个 → 同步退出码退出 */
+// Honor the current user's single Windows loopback proxy only for ChatGPT.
+// Never forward proxy credentials or pass this setting to Vite.
+function backendEnvironment() {
+  const env = { ...process.env };
+  if (process.platform !== "win32" || env.PAPERTEAM_CHATGPT_PROXY !== undefined ||
+      env.PAPERTEAM_CHATGPT_SYSTEM_PROXY === "0") return env;
+  const read = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+    String.raw`$p=Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'; if ($p.ProxyEnable -eq 1) { $p.ProxyServer }`],
+    { encoding:"utf8", windowsHide:true, timeout:5000 });
+  const address = read.stdout?.trim() ?? "";
+  const match = /^(127\.0\.0\.1|localhost):([1-9]\d{0,4})$/.exec(address);
+  if (read.status === 0 && match && Number(match[2]) <= 65535) {
+    env.PAPERTEAM_CHATGPT_PROXY = "http://" + address;
+    console.log("[paperteam-dev] ChatGPT 使用 Windows 已启用的本机代理。可设置 PAPERTEAM_CHATGPT_SYSTEM_PROXY=0 关闭。");
+  }
+  return env;
+}
+
 function startChildren() {
   const sharedEnv = { ...process.env };
+  delete sharedEnv.PAPERTEAM_CHATGPT_PROXY;
   const backend = spawn(process.execPath, [BACKEND_DIST_ENTRY], {
     cwd: join(repoRoot, "backend"),
     stdio: ["ignore", "pipe", "pipe"],
-    env: sharedEnv,
+    env: backendEnvironment(),
   });
   const vite = spawn(process.execPath, [VITE_ENTRY], {
     cwd: join(repoRoot, "frontend"),
@@ -213,8 +232,12 @@ function main() {
   }
 
   // 依赖检查（backend：业务 + Pi SDK；frontend：React/Vite 工具链）
-  if (!existsSync(join(repoRoot, "backend", "node_modules", "@earendil-works"))) {
-    console.log("[paperteam-dev] backend 依赖缺失，执行 npm install ...");
+  const backendPkg = JSON.parse(readFileSync(join(repoRoot,"backend","package.json"),"utf8"));
+  if (["@earendil-works/pi-ai", "@earendil-works/pi-coding-agent"].some(name => {
+    const file = join(repoRoot,"backend","node_modules",name,"package.json");
+    return !existsSync(file) || JSON.parse(readFileSync(file,"utf8")).version !== backendPkg.dependencies[name];
+  })) {
+    console.log("[paperteam-dev] backend 依赖缺失或版本已变更，执行 npm install ...");
     runSync("npm", ["install"], join(repoRoot, "backend"));
   }
   if (!existsSync(join(repoRoot, "frontend", "node_modules", "vite"))) {

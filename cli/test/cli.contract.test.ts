@@ -497,3 +497,42 @@ describe("只读红线与凭据", () => {
     expect(result.stdout + result.stderr).not.toMatch(/api[_-]?key\s*[:=]|sk-[a-zA-Z0-9]{8,}/i);
   });
 });
+
+it("ChatGPT selection reports retained overrides and clears only on --all-roles", async () => {
+  const original="other/original";
+  const spec="paperteam-chatgpt/gpt-6.3-astra";
+  let model=original;
+  let overrides:Record<string,string>={writer:original};
+  let writes=0;
+  const server=createServer(async(req,res)=>{
+    res.setHeader("Content-Type","application/json");
+    if(req.url==="/api/chatgpt/status"){
+      res.end(JSON.stringify({connected:true,models:["gpt-6.3-astra"]}));
+      return;
+    }
+    if(req.url!=="/api/settings/model"){res.writeHead(404).end();return;}
+    if(req.method==="PUT"){
+      const body=JSON.parse((await readBody(req)).toString("utf8"));
+      model=body.model;
+      overrides=body.agents??overrides;
+      writes++;
+    }
+    const agents=["writer","academicReviewer"].map(key=>({key,override:overrides[key],effective:overrides[key]??model}));
+    res.end(JSON.stringify({settings:{agents,model}}));
+  });
+  await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
+  try {
+    const address=server.address();
+    if(!address||typeof address==="string") throw new Error("port");
+    const select=(...flags:string[])=>runCli(["chatgpt","select","--model","GPT-6.3-Astra","--base-url","http://127.0.0.1:"+address.port,"--json",...flags]);
+    expect(JSON.parse((await select()).stdout)).toMatchObject({
+      ok:true,warning:expect.stringContaining("--all-roles"),effectiveRoles:{writer:original,academicReviewer:spec},
+    });
+    expect((await select("--role","writer","--all-roles")).exitCode).toBe(2);
+    expect(writes).toBe(1);
+    expect(JSON.parse((await select("--all-roles")).stdout)).toMatchObject({
+      ok:true,effectiveDefault:spec,effectiveRoles:{writer:spec,academicReviewer:spec},
+    });
+    expect(overrides).toEqual({});
+  } finally { server.close(); }
+}, 20000);

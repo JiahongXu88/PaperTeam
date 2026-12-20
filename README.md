@@ -157,6 +157,8 @@ auto-recognition is explicitly not claimed.
 
 ## Quick start
 
+[Sign in with ChatGPT](#sign-in-with-chatgpt)
+
 Verified on Windows 11 with Node 22/24/25; Linux is covered by CI and the Docker
 image (single-user).
 
@@ -168,7 +170,7 @@ npm run doctor        # checks Node, deps, and the PDF toolchain
 npm run dev           # backend :3000 + workbench :5173
 ```
 
-Open <http://localhost:5173>, then configure a model under **Settings → Model
+For API key access, open <http://localhost:5173>, then configure a model under **Settings → Model
 Settings** (provider, model, API key — the key is stored locally under
 `~/.paperteam`, never echoed back). Without a model configured the app still runs;
 agent calls fail with a structured error instead of pretending to succeed.
@@ -213,6 +215,42 @@ Docs: [docs/cli/getting-started.md](docs/cli/getting-started.md) ·
 [CLI contract](docs/cli/contract.md) ·
 [experiment directory & agent interop](docs/cli/experiment-directory.md).
 The Web UI remains fully supported.
+
+## Sign in with ChatGPT
+
+Run `npm run dev` as shown above to start the workbench and backend together. Eligible users can use their ChatGPT plan on their own computer without an API key. On Windows the launcher honors an enabled single loopback HTTP proxy for ChatGPT only. Use a trusted proxy. See [network options](docs/cli/contract.md#chatgpt-network).
+
+1. Open [Model Settings](http://localhost:5173/settings/model) and click **Sign in with ChatGPT**. Follow the backup link if your browser blocks the new tab.
+2. Approve access on OpenAI, then return to PaperTeam. Once connected, refresh the models and click a model. Refreshing usually picks up new releases. Online discovery uses account metadata when Pi lacks an entry. The list explains unavailable models.
+3. Test the connection before saving. This sends a short fixed prompt using your allowance.
+4. To have all seven text roles follow the default, check the box to clear individual role choices before saving. Otherwise overrides stay in place. A separately configured vision model stays unchanged.
+5. To switch accounts, choose **更换账号** and confirm. This signs out first. If you cancel, sign in again. Disconnect from ChatGPT settings if revocation was unconfirmed.
+
+### Using the CLI with an agent
+
+Open a second terminal at the repository root. Replace `node cli/dist/index.js` with `paperteam` if linked globally. Interactive login opens the browser. Agents can use the following commands and leave consent to the user.
+
+```powershell
+npm --prefix cli run build
+node cli/dist/index.js chatgpt login --open --json
+node cli/dist/index.js chatgpt status --json
+node cli/dist/index.js chatgpt models --json
+```
+
+Use a listed model. The second command clears all text role overrides. Omit `--all-roles` to keep them and inspect `effectiveRoles` in the response.
+
+```powershell
+node cli/dist/index.js chatgpt test --model gpt-6.3-astra --json
+node cli/dist/index.js chatgpt select --model gpt-6.3-astra --all-roles --json
+```
+
+Use `chatgpt switch` to change accounts and `chatgpt logout` to sign out. Keep authorization links private. Exclude the entire `runtime/pi/agent` directory from backups and migration. Prompts, manuscript excerpts and tool results go to OpenAI. Confirm permissions and check [usage](https://chatgpt.com/settings/usage). Disabling storage on requests does not guarantee zero retention.
+
+### Review and manuscript commands
+
+See the [CLI contract](docs/cli/contract.md) and run node cli/dist/index.js --help. Reusing the same review request and output directory resumes the original run. Use --again for a new review. The --submission preset requests a global pass, full citation mode and priority findings with up to 80 sections. Check coverage before relying on it. For an existing project, --review-evidence numeric, method or both pins current author-confirmed inputs. Visual interpretation and unrestricted claim verification remain outside this preset.
+
+Use chatgpt test --model SLUG only after consent. It sends a fixed connectivity prompt and consumes allowance. The manuscript commands cover LaTeX ZIP import, external comments, review, controlled improvement, journal assessment, visual checks, version comparison and restoration, Gate, Draft and PDF download. Author decisions remain mandatory. The egress command reports configuration. PAPERTEAM_RESEARCH_EGRESS=deny blocks only the injected research client. Use handoff with a local JSON review report for a count-only summary.
 
 ## How it works
 
@@ -327,27 +365,3 @@ in issues.
 ## License
 
 [MIT](LICENSE)
-
-### Local ChatGPT plan (experimental)
-
-On a single-user localhost installation with the default Pi directory, open Model Settings → Sign in with ChatGPT. Follow the OpenAI link, then refresh models. Choose paperteam-chatgpt for the default or individual agents. Eligible users can authorize plan usage without an API key. The picker intersects account visibility with the Pi catalog. Check [usage](https://chatgpt.com/settings/usage) on limits. Sign out here and disconnect in ChatGPT if revocation is unconfirmed.
-
-CLI from the repository root with the local backend running, in PowerShell:
-
-Use `paperteam chatgpt check` to check public OpenID metadata and signing keys without signing in. On Windows, to opt into an existing trusted local HTTP proxy, start the backend with `.\scripts\start-chatgpt-proxy.ps1` from the repo root. This routes only the ChatGPT provider. See [CLI diagnostics](docs/cli/contract.md#chatgpt-network).
-
-```powershell
-node cli/dist/index.js chatgpt login
-node cli/dist/index.js chatgpt status --json
-node cli/dist/index.js chatgpt models --json
-node cli/dist/index.js chatgpt select --model <slug> [--role <agent>]
-node cli/dist/index.js chatgpt logout
-```
-
-Replace placeholders and omit optional brackets. Keep the login URL private. Tokens live in local runtime/pi/agent/auth.json. Exclude the entire agent directory from sharing, backups and host migration. Requests send prompts, manuscript context and tool results to OpenAI. Responses use store=false, which does not guarantee zero retention. No real-account acceptance yet. See [engineering notes](docs/research/post-m18-delivery.md).
-
-### Review and manuscript commands
-
-See the [CLI contract](docs/cli/contract.md) and run node cli/dist/index.js --help. Reusing the same review request and output directory resumes the original run. Use --again for a new review. The --submission preset requests a global pass, full citation mode and priority findings with up to 80 sections. Check coverage before relying on it. For an existing project, --review-evidence numeric, method or both pins current author-confirmed inputs. Visual interpretation and unrestricted claim verification remain outside this preset.
-
-Use chatgpt test --model SLUG only after consent. It sends a fixed connectivity prompt and consumes allowance. The manuscript commands cover LaTeX ZIP import, external comments, review, controlled improvement, journal assessment, visual checks, version comparison and restoration, Gate, Draft and PDF download. Author decisions remain mandatory. The egress command reports configuration. PAPERTEAM_RESEARCH_EGRESS=deny blocks only the injected research client. Use handoff with a local JSON review report for a count-only summary.
