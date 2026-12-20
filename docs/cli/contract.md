@@ -200,3 +200,16 @@ if ($account.ok -and $account.models.Count) {
 node $pt review '.\backend\test\fixtures\pdf\attention.pdf' --out 'D:\Reports\PaperTeam 示例' --wait --json
 node $pt --help
 ```
+
+### ChatGPT network
+
+在后端启动后运行 `paperteam chatgpt check --json`。只访问 OpenAI 公开发现文档和 JWKS，不读取会话、不测试订阅资格。reachable 为 true 才表示这两项可用。浏览器返回本地页只说明回调已到达，仍须运行 `paperteam chatgpt status --json` 查看 connected、busy、problem。登录链接三分钟有效，失败后需重新发起。不要转发登录链接或回调地址。
+
+DISCOVERY、JWKS、TOKEN、MODELS 分别表示身份配置、签名公钥、令牌、模型列表请求。HTTP_403 表示该请求被拒绝，NETWORK_ERROR 表示连接异常。若浏览器可用而后端直连不通，可在确认本机 HTTP 代理可信且允许用于 OpenAI 后，停止旧后端，改用以下命令启动。Windows 脚本只接受系统当前启用的单个回环 HTTP 代理。
+
+```powershell
+Set-Location D:\Projects\PaperTeam
+.\scripts\start-chatgpt-proxy.ps1
+```
+
+也可在启动后端前显式设置 PAPERTEAM_CHATGPT_PROXY 为 http://127.0.0.1:端口。仅供 PaperTeam ChatGPT 登录、刷新、验签、撤销、模型发现和 Responses 使用。代理可观察目标和连接元数据。保持 TLS 校验，失败不回退直连。脚本不改 Windows 配置，不接管其他提供商、研究检索或本机回调。常规启动不读取系统代理设置。仅在本人授权后使用 chatgpt test 进行实际推理。

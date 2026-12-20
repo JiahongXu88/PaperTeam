@@ -3,7 +3,8 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createRemoteJWKSet, jwtVerify } from "jose";
+import { chatGPTTransport } from "./chatGPTTransport.js";
+import { customFetch, createRemoteJWKSet, jwtVerify } from "jose";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { OAuthCredentials } from "@earendil-works/pi-ai";
 import { writeJsonAtomic } from "../util/atomic.js";
@@ -20,29 +21,31 @@ type Profile = {
   models: { id: string; name: string }[];
 };
 
-async function request(url: string, init: RequestInit = {}) {
-  const response = await fetch(url, {
+const transport = chatGPTTransport();
+class PlanFailure extends Error {}
+async function request(stage: string, url: string, init: RequestInit = {}) {
+  const response = await transport(url, {
     ...init,
     redirect: "error",
-    signal: AbortSignal.timeout(15000),
-  });
+    signal: init.signal ?? AbortSignal.timeout(15000),
+  }).catch(() => { throw new PlanFailure(stage + "_NETWORK_ERROR"); });
   if (!response.ok)
-    throw new Error(
-      response.status === 429 ? "USAGE_LIMIT" : "OPENAI_REQUEST_FAILED",
+    throw new PlanFailure(
+      response.status === 429 ? "USAGE_LIMIT" : stage + "_HTTP_" + response.status,
     );
   return response;
 }
 async function endpoint(key: "jwks_uri" | "revocation_endpoint") {
   const discovery = (await (
-    await request(issuer + "/.well-known/openid-configuration")
+    await request("DISCOVERY", issuer + "/.well-known/openid-configuration")
   ).json()) as Record<string, string>;
   const url = new URL(discovery[key]!);
   if (url.origin !== issuer || discovery.issuer !== issuer)
-    throw new Error("OIDC");
+    throw new PlanFailure("DISCOVERY_INVALID");
   return url;
 }
 function grant(form: Record<string, string>) {
-  return request(issuer + "/api/accounts/oauth/token", {
+  return request("TOKEN", issuer + "/api/accounts/oauth/token", {
     method: "POST",
     body: new URLSearchParams({ ...form, resource }),
   }).then((r) => r.json() as Promise<Record<string, unknown>>);
@@ -89,7 +92,7 @@ export function callbackParams(
     client === "dynamic_agent_client" ||
     (saved && saved !== client)
   )
-    throw new Error("INVALID_CALLBACK");
+    throw new PlanFailure(params.get("error") === "access_denied" ? "CONSENT_DENIED" : "INVALID_CALLBACK");
   return { client, code };
 }
 
@@ -137,7 +140,7 @@ export class ChatGPTPlan {
         return openAIResponsesApi().streamSimple(
           { ...model, provider: "openai", baseUrl: resource },
           context,
-          { ...options, maxRetries: 0 },
+          { ...options, fetch: transport, maxRetries: 0 },
         );
       },
       models: this.profile.models.flatMap(({ id, name }) => {
@@ -206,7 +209,7 @@ export class ChatGPTPlan {
       server.once("error", reject).listen(0, "127.0.0.1", resolve),
     );
     const timer = setTimeout(
-      () => callback.reject(new Error("TIMEOUT")),
+      () => callback.reject(new PlanFailure("CALLBACK_TIMEOUT")),
       180000,
     );
     try {
@@ -238,27 +241,33 @@ export class ChatGPTPlan {
         code_verifier: verifier,
         redirect_uri,
       });
-      if (typeof token.id_token !== "string") throw new Error("IDENTITY");
+      if (typeof token.id_token !== "string") throw new PlanFailure("IDENTITY_INVALID");
       const { payload } = await jwtVerify(
         token.id_token,
-        createRemoteJWKSet(await endpoint("jwks_uri")),
+        createRemoteJWKSet(await endpoint("jwks_uri"), {
+          [customFetch]: (url, init) => request("JWKS", String(url), init),
+        }),
         {
           issuer,
           audience: client,
           requiredClaims: ["exp", "sub", "nonce"],
           algorithms: ["RS256"],
         },
-      );
+      ).catch((error: unknown) => {
+        if (error instanceof PlanFailure) throw error;
+        throw new PlanFailure("IDENTITY_INVALID");
+      });
       if (
         !payload.sub ||
         payload.nonce !== nonce ||
         (this.profile.subject && payload.sub !== this.profile.subject)
       )
-        throw new Error("IDENTITY");
+        throw new PlanFailure("IDENTITY_INVALID");
+      const credentials = validateGrant(token);
       this.profile.client = client;
       this.profile.subject = payload.sub;
       await this.save();
-      return validateGrant(token);
+      return credentials;
     } finally {
       clearTimeout(timer);
       server.close();
@@ -270,7 +279,7 @@ export class ChatGPTPlan {
     if (!key || !this.pi.isUsingOAuth(provider))
       throw new Error("SIGN_IN_REQUIRED");
     const body = (await (
-      await request(resource + "/models", {
+      await request("MODELS", resource + "/models", {
         headers: { Authorization: "Bearer " + key },
       })
     ).json()) as {
@@ -293,6 +302,17 @@ export class ChatGPTPlan {
       models: this.pi.getModels(provider).map((m) => m.id),
       usage: "https://chatgpt.com/settings/usage",
     };
+  }
+  async check() {
+    try {
+      const url = await endpoint("jwks_uri");
+      const data = await (await request("JWKS", url.href)).json() as {keys?: {kty?: string}[]};
+      if (!Array.isArray(data.keys) || !data.keys.some(k => k.kty === "RSA"))
+        throw new PlanFailure("JWKS_INVALID");
+      return { reachable: true };
+    } catch (error) {
+      return { reachable: false, problem: error instanceof PlanFailure ? error.message : "DISCOVERY_INVALID" };
+    }
   }
   async action(op: string) {
     if (op === "status") return this.status();
@@ -328,7 +348,7 @@ export class ChatGPTPlan {
               await readFile(join(this.dir, "auth.json"), "utf8"),
             )[provider];
             if (!saved?.refresh || !this.profile.client) throw new Error();
-            await request((await endpoint("revocation_endpoint")).href, {
+            await request("REVOKE", (await endpoint("revocation_endpoint")).href, {
               method: "POST",
               body: new URLSearchParams({
                 token: saved.refresh,
@@ -353,6 +373,10 @@ export class ChatGPTPlan {
     return this.status();
   }
   private failure(error: unknown) {
+    if (error instanceof PlanFailure) {
+      this.problem = error.message;
+      return;
+    }
     this.problem =
       error instanceof Error &&
       ["PLAN_PERMISSION_REQUIRED", "USAGE_LIMIT", "SIGN_IN_REQUIRED"].includes(

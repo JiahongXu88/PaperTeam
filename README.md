@@ -334,6 +334,8 @@ On a single-user localhost installation with the default Pi directory, open Mode
 
 CLI from the repository root with the local backend running, in PowerShell:
 
+Use `paperteam chatgpt check` to check public OpenID metadata and signing keys without signing in. On Windows, to opt into an existing trusted local HTTP proxy, start the backend with `.\scripts\start-chatgpt-proxy.ps1` from the repo root. This routes only the ChatGPT provider. See [CLI diagnostics](docs/cli/contract.md#chatgpt-network).
+
 ```powershell
 node cli/dist/index.js chatgpt login
 node cli/dist/index.js chatgpt status --json

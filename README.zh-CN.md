@@ -284,6 +284,8 @@ skipped）；图表覆盖 = 4 种数据图 + 2 种方法图模板；PDF 重建�
 
 本机后端启动后执行下列命令，按需替换占位符并去掉可选方括号。
 
+登录前可用 `paperteam chatgpt check` 检查公开身份配置和验签公钥。Windows 已启用可信本机 HTTP 代理时，可从仓库根用 `.\scripts\start-chatgpt-proxy.ps1` 启动后端，仅给 ChatGPT 提供商使用。详见 [CLI 排障](docs/cli/contract.md#chatgpt-network)。
+
 ```powershell
 node cli/dist/index.js chatgpt login
 node cli/dist/index.js chatgpt status --json

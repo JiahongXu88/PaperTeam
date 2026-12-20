@@ -27,7 +27,7 @@ const HELP = `paperteam ${VERSION} — PaperTeam 终端审稿与实验材料导�
 用法：
   paperteam chatgpt test --model <slug> [--json]  使用本人额度发送一次合成连接测试
   paperteam chatgpt select --model <slug> [--role <agent>] [--json]
-  paperteam chatgpt login|status|models|logout [--json]
+  paperteam chatgpt login|status|models|logout|check [--json]
   paperteam egress [--json]
   paperteam handoff <report.json> [--json]
   paperteam doctor [--json]
@@ -144,12 +144,12 @@ async function dispatch(command: string, rest: readonly string[], interruptSigna
           emitJsonIfRequested(flags,{schemaVersion:"1",command:"chatgpt select",ok:true,error:null,role,spec,effectiveDefault:saved.settings.model},reporter);
           return 0;
         }
-        if (args.length > 1 || !["login","logout","models","status"].includes(op))
-          throw new CliError({code:"USAGE",message:"chatgpt login|status|models|logout",exitCode:2});
+        if (args.length > 1 || !["login","logout","models","status","check"].includes(op))
+          throw new CliError({code:"USAGE",message:"chatgpt login|status|models|logout|check",exitCode:2});
         const result = await client.postJson<Record<string, unknown>>("/api/chatgpt/"+op,{});
         reporter.info(JSON.stringify(result,null,2));
         const failed = !!result["problem"];
-        emitJsonIfRequested(flags,{schemaVersion:"1",command:"chatgpt "+op,ok:!failed,error:failed ? {code:String(result["problem"]),message:"请检查 ChatGPT 连接和用量"} : null,...result},reporter);
+        emitJsonIfRequested(flags,{schemaVersion:"1",command:"chatgpt "+op,ok:!failed,error:failed ? {code:String(result["problem"]),message:op==="check"?"请检查后端到 OpenAI 的网络连接":"请检查 ChatGPT 连接和用量"} : null,...result},reporter);
         return failed ? 1 : 0;
       });
     case "egress":

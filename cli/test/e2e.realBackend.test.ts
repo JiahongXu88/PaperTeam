@@ -227,7 +227,7 @@ describe.skipIf(!e2eEnabled)("CLI 真实后端 E2E（scripted runtime）", () =>
     expect((await fetch(callback)).status).toBe(400);
     callback.searchParams.set("state",auth.searchParams.get("state")!);
     await fetch(callback);
-    expect((await plan("status")).connected).toBe(false);
+    expect(await plan("status")).toMatchObject({connected:false,problem:"CONSENT_DENIED"});
     expect((await plan("logout")).ok).toBe(true);
   },30000);
 

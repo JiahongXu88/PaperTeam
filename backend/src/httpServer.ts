@@ -435,7 +435,7 @@ async function handleRequest(
     });
     return;
   }
-  const plan = /^\/api\/chatgpt\/(login|logout|status|models)$/.exec(pathname);
+  const plan = /^\/api\/chatgpt\/(login|logout|status|models|check)$/.exec(pathname);
   if (plan) {
     res.setHeader("Cache-Control","no-store");
     const local = /^(127\.0\.0\.1|localhost)(:\d+)?$/;
@@ -444,7 +444,7 @@ async function handleRequest(
         method !== "POST" || !req.headers["content-type"]?.startsWith("application/json")) {
       sendJson(res,403,{status:"local_only"}); return;
     }
-    sendJson(res,200,await services.chatgpt.action(plan[1]!));
+    sendJson(res,200,plan[1] === "check" ? await services.chatgpt.check() : await services.chatgpt.action(plan[1]!));
     return;
   }
 

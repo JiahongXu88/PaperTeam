@@ -1,8 +1,10 @@
+import { createServer } from "node:http";
 import { it, expect, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
+import { chatGPTTransport } from "../../src/settings/chatGPTTransport.js";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import {
   ChatGPTPlan,
@@ -177,3 +179,66 @@ it("isolates subscription from OpenAI API key, checks signed ID, discovers model
     await rm(dir, { recursive: true, force: true });
   }
 }, 20000);
+
+
+it("allows only explicit loopback proxies and official destinations", async () => {
+  expect(() => chatGPTTransport("http://example.org:80")).toThrow();
+  expect(() => chatGPTTransport("http://a:b@127.0.0.1:80")).toThrow();
+  const transport = chatGPTTransport("http://127.0.0.1:12345");
+  await expect(transport("https://api.openai.com.example.org")).rejects.toThrow();
+  await expect(transport("http://api.openai.com")).rejects.toThrow();
+});
+
+it("diagnoses public metadata and token failures without leaking response bodies or changing login status", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "pt-diagnose-"));
+  const localFetch = globalThis.fetch;
+  try {
+    const pi = await ModelRuntime.create({
+      authPath: join(dir, "auth.json"),
+      modelsPath: join(dir, "models.json"),
+    });
+    const plan = await ChatGPTPlan.create(pi, dir);
+    const blocked = () => new Response("private detail", {status:403});
+    vi.stubGlobal("fetch", async () => blocked());
+    expect(await plan.check()).toEqual({reachable:false,problem:"DISCOVERY_HTTP_403"});
+    const login = await plan.action("login");
+    if (!("url" in login) || !login.url) throw new Error("Missing URL");
+    const params = new URL(login.url).searchParams;
+    const callback = new URL(params.get("redirect_uri")!);
+    callback.search = new URLSearchParams({state:params.get("state")!,client_id:"test-client",code:"fake"}).toString();
+    await localFetch(callback);
+    await vi.waitFor(async () => expect(await plan.action("status")).toMatchObject({
+      busy:false,connected:false,problem:"TOKEN_HTTP_403",
+    }));
+    const issuer="https://auth.openai.com";
+    vi.stubGlobal("fetch", async (url:string) => url.endsWith("/keys") ? blocked() :
+      Response.json({issuer,jwks_uri:issuer+"/keys"}));
+    expect(await plan.check()).toEqual({reachable:false,problem:"JWKS_HTTP_403"});
+    expect(await plan.action("status")).toMatchObject({problem:"TOKEN_HTTP_403"});
+  } finally {
+    vi.unstubAllGlobals();
+    await rm(dir,{recursive:true,force:true});
+  }
+});
+
+
+it("uses a scoped CONNECT tunnel for auth and Responses without direct fallback", async () => {
+  const targets: string[] = [];
+  const proxy = createServer();
+  proxy.on("connect", (req, socket) => {
+    targets.push(req.url!);
+    socket.end("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
+  });
+  await new Promise<void>(resolve => proxy.listen(0, "127.0.0.1", resolve));
+  try {
+    const address = proxy.address();
+    if (!address || typeof address === "string") throw new Error("no proxy");
+    const transport = chatGPTTransport("http://127.0.0.1:" + address.port);
+    for (const host of ["auth.openai.com", "api.openai.com"]) {
+      await expect(transport("https://" + host + "/", {signal:AbortSignal.timeout(1500)})).rejects.toThrow();
+    }
+    expect(targets).toEqual(["auth.openai.com:443","api.openai.com:443"]);
+  } finally {
+    proxy.close();
+  }
+});
