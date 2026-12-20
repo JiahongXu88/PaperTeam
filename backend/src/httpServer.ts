@@ -707,6 +707,9 @@ async function handleRequest(
     if (services.stack !== undefined && services.stack.corpusUpgrade.isUpgrading(projectId)) {
       throw new ProjectBusyError(`项目 ${projectId} 正在执行研究语料升级：完成后再次启动 run`);
     }
+    const reviewRequestId = body["reviewRequestId"];
+    if (reviewRequestId !== undefined && (kind !== "existing_paper_review" || typeof reviewRequestId !== "string" ||
+        !/^[0-9a-f-]{36}$/.test(reviewRequestId))) throw new BusinessError("INVALID_REQUEST","reviewRequestId 无效");
     const deep = body["reviewProfile"] === "submission";
     if (body["reviewProfile"] !== undefined && (!deep || kind !== "existing_paper_review" ||
         ["globalReviewMode","priorityView","citationSemanticMode"].some(k=>body[k] !== undefined))) {
@@ -720,6 +723,7 @@ async function handleRequest(
         await paperStore.loadDocument(projectId))).binding;
     }
     const run = await services.orchestrator.createRun(projectId, kind, {
+      ...(reviewRequestId ? {reviewRequestId} : {}),
       ...(evidenceBinding ? {evidenceBinding} : {}),
       ...(prompt !== undefined ? { prompt } : {}),
       // 语义核验模式：显式写入 request（新 run 缺省 off；读取端对缺字段的旧 run

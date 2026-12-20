@@ -7,6 +7,9 @@
  *   → run-scoped 报告端点 → 原生 Markdown + 结构化 JSON 落盘
  */
 
+import { createHash,randomUUID } from "node:crypto";
+import { readFile,writeFile,rename } from "node:fs/promises";
+import { join } from "node:path";
 import { ApiError, type BackendClient } from "../client.js";
 import { CliError, EXIT_FAILURE, EXIT_HITL, EXIT_REPORT_UNAVAILABLE, EXIT_USAGE } from "../errors.js";
 import { buildOk, type JsonEnvelope, type Reporter } from "../output.js";
@@ -22,6 +25,7 @@ export interface ReviewOptions {
   readonly replacePaper: boolean;
   readonly citationSemanticMode?: string;
   readonly globalReviewMode?: string;
+  readonly again?: boolean;
   readonly submission?: boolean;
   readonly reviewEvidence?: string;
   readonly priorityView: boolean;
@@ -66,8 +70,7 @@ export async function runReviewCommand(client: BackendClient, options: ReviewOpt
   if (options.submission && (options.globalReviewMode || options.citationSemanticMode || options.priorityView)) throw new CliError({code:"USAGE",message:"--submission 与单项模式互斥",exitCode:EXIT_USAGE});
   if (options.reviewEvidence && !options.projectId) throw new CliError({code:"USAGE",message:"实验对账需要 --project",exitCode:EXIT_USAGE});
   // 1. 项目解析：新项目导入 or 显式复用（稿件身份核验）
-  const projectId = await resolveProject(client, options, pdf);
-  options.reporter.diag(`项目：${projectId}`);
+
 
   // 2. 启动只读审稿工作流（POST 不重试；失败如实上抛）
   const workflowBody: Record<string, unknown> = { kind: "existing_paper_review" };
@@ -82,12 +85,13 @@ export async function runReviewCommand(client: BackendClient, options: ReviewOpt
   if (options.priorityView) {
     workflowBody["priorityView"] = true;
   }
-  const started = await client.postJson<WorkflowsResponse>(`/api/projects/${projectId}/workflows`, workflowBody);
+  const {projectId,started,recovered}=await submitOrRecover(client,options,pdf,workflowBody,cwd);
   const runId = started.runId;
-  options.reporter.diag(`已启动 run：${runId}（${started.workflowKind} / ${started.status}）`);
+  options.reporter.diag(`审稿 run：${runId}（${started.workflowKind} / ${started.status}）`);
 
   const baseFields: Record<string, unknown> = {
     projectId,
+    recovered,
     runId,
     workflowKind: started.workflowKind,
     runStatus: started.status,
@@ -120,7 +124,7 @@ export async function runReviewCommand(client: BackendClient, options: ReviewOpt
       code: "AWAITING_INPUT",
       message: `run ${runId} 等待作者决定（${run.awaiting?.prompt ?? "HITL"}）`,
       exitCode: EXIT_HITL,
-      hint: "在 Web UI 中处理该待办后再导出（CLI v1 不代作者做决定）",
+      hint: "请作者查看 runs status 后通过 runs resume 提交决定",
       detail: { runId, projectId, awaiting: run.awaiting ?? null },
     });
   }
@@ -216,6 +220,52 @@ export async function exportRunReport(
     },
     artifacts: { markdown: mdWrite.absolutePath, json: jsonWrite.absolutePath },
   };
+}
+
+/** Persist a submission intent before the first POST. A retry never guesses the newest run. */
+async function submitOrRecover(client:BackendClient,options:ReviewOptions,pdf:Awaited<ReturnType<typeof loadPdfInput>>,body:Record<string,unknown>,cwd:string) {
+  const fingerprint=createHash("sha256").update(JSON.stringify([client.baseUrl,options.projectId,pdf.sha256,body])).digest("hex");
+  const dir=await ensureDirectory(options.outDir,cwd);
+  const path=join(dir,".paperteam-"+fingerprint+".json");
+  const reviewRequestId=randomUUID();
+  const save=async (value:object)=>{
+    const tmp=path+"."+randomUUID();
+    await writeFile(tmp,JSON.stringify(value),{flag:"wx",mode:0o600});
+    await rename(tmp,path);
+  };
+  try {
+    await writeFile(path,JSON.stringify({reviewRequestId}),{flag:"wx",mode:0o600});
+  } catch(error){
+    if((error as NodeJS.ErrnoException).code!=="EEXIST") throw error;
+    if(!options.again){
+      const receipt=JSON.parse(await readFile(path,"utf8")) as {projectId?:string;reviewRequestId?:string;runId?:string};
+      const projectId=receipt.projectId;
+      if(projectId && /^[a-z0-9-]+$/.test(projectId) && receipt.reviewRequestId && (!options.projectId || options.projectId===projectId)){
+        type Run=WorkflowsResponse & {projectId:string;request?:{reviewRequestId?:string}};
+        const {runs}=await client.getJson<{runs:Run[]}>("/api/runs?projectId="+projectId);
+        const matches=runs.filter(r=>r.projectId===projectId && r.workflowKind==="existing_paper_review" &&
+          (!receipt.runId || r.runId===receipt.runId) && r.request?.reviewRequestId===receipt.reviewRequestId);
+        if(matches.length===1){
+          options.reporter.diag("已恢复原 run，重新审稿请使用 --again");
+          return {projectId,started:matches[0]!,recovered:true};
+        }
+      }
+      throw new CliError({code:"BACKEND_ERROR",message:"已有提交意图，无法唯一定位原 run，未重提。核对后可用 --again",exitCode:1});
+    }
+    await save({reviewRequestId});
+  }
+  const projectId=await resolveProject(client,options,pdf).catch(async error=>{
+    // A rejected local precondition has not started any workflow.
+    if(error instanceof CliError && error.code==="USAGE"){
+      const { unlink }=await import("node:fs/promises");
+      await unlink(path);
+    }
+    throw error;
+  });
+  await save({reviewRequestId,projectId});
+  const started=await client.postJson<WorkflowsResponse>("/api/projects/"+projectId+"/workflows",{...body,reviewRequestId});
+  await save({reviewRequestId,projectId,runId:started.runId});
+  return {projectId,started,recovered:false};
 }
 
 /** 显式项目复用：核验稿件身份，不把新论文静默挂到旧项目 */

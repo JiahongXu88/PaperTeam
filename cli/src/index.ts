@@ -36,6 +36,7 @@ const HELP = `paperteam ${VERSION} — PaperTeam 终端审稿与实验材料导�
       PDF 只读审稿。--wait 等待完成并导出报告（Markdown + JSON）
       [--project <id>]          复用既有项目（稿件身份不同会拒绝；--replace-paper 显式替换）
       [--citation-semantic-mode off|contradiction_only|full]   缺省 off
+      [--again]  显式重新提交；缺省按同目录同输入恢复 run
       [--submission]  全局 + 引用语义 full + 优先视图，最多 80 节，增加模型调用，不含视觉
       [--review-evidence numeric|method|both]  核查项目当前有效快照 / 方法事实
       [--global-review-mode off|on]   全文级审稿 pass（缺省 off）
@@ -180,7 +181,7 @@ async function dispatch(command: string, rest: readonly string[], interruptSigna
       }
       // review <pdf>：位置参数是 PDF 路径（唯一子命令是 export）
       const args = parseArgs(rest, new Set([
-        "out", "wait", "submission", "review-evidence", "project", "replace-paper", "citation-semantic-mode", "global-review-mode", "priority-view", "timeout",
+        "out", "wait", "again", "submission", "review-evidence", "project", "replace-paper", "citation-semantic-mode", "global-review-mode", "priority-view", "timeout",
       ]));
       const flags = args.flags;
       const positionals = args.positionals;
@@ -196,6 +197,7 @@ async function dispatch(command: string, rest: readonly string[], interruptSigna
         outDir: requireStringFlag(flags, "out"),
         wait: hasFlag(flags, "wait"),
         ...(optionalStringFlag(flags, "project") !== undefined ? { projectId: optionalStringFlag(flags, "project") } : {}),
+        again:hasFlag(flags,"again"),
         submission: hasFlag(flags,"submission"),
         reviewEvidence: optionalEnumFlag(flags,"review-evidence",["numeric","method","both"]),
         replacePaper: hasFlag(flags, "replace-paper"),

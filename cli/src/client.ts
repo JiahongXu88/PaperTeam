@@ -54,7 +54,7 @@ export interface ClientOptions {
 }
 
 export class BackendClient {
-  private readonly baseUrl: string;
+  readonly baseUrl: string;
   private readonly requestTimeoutMs: number;
   private readonly getRetries: number;
   private readonly fetchImpl: typeof fetch;

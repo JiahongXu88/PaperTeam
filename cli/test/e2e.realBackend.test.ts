@@ -8,6 +8,9 @@
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
+import { BackendClient } from "../src/client.js";
+import { runReviewCommand } from "../src/commands/review.js";
+import { createReporter } from "../src/output.js";
 import { buildDeterministicZip } from "../src/zip.js";
 import { createHash } from "node:crypto";
 import { access, cp, writeFile, mkdir, copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
@@ -248,6 +251,29 @@ describe.skipIf(!e2eEnabled)("CLI 真实后端 E2E（scripted runtime）", () =>
     // 原 PDF 字节不变（只读红线）
     expect(createHash("sha256").update(await readFile(pdfPath)).digest("hex")).toBe(input["sha256"]);
   });
+
+  it("lost workflow response recovers only the matching run; --again starts a new one",async()=>{
+    const outDir=join(workDir,"lost-response");
+    let accepted="";
+    const client=new BackendClient({baseUrl:"http://127.0.0.1:"+port,fetchImpl:async(input,init)=>{
+      const response=await fetch(input,init);
+      if(String(input).endsWith("/workflows")){
+        accepted=((await response.json()) as {runId:string}).runId;
+        throw new Error("lost acknowledgement");
+      }
+      return response;
+    }});
+    await expect(runReviewCommand(client,{pdfPath,outDir,wait:true,replacePaper:false,priorityView:false,reporter:createReporter(true)})).rejects.toThrow();
+    expect(accepted).toBeTruthy();
+    const args=["review",pdfPath,"--out",outDir,"--wait","--json"];
+    const resumed=await runCli(args);
+    expect(JSON.parse(resumed.stdout)).toMatchObject({ok:true,runId:accepted,recovered:true});
+    const repeated=JSON.parse((await runCli(args)).stdout);
+    expect(repeated.runId).toBe(accepted);
+    const rerun=JSON.parse((await runCli([...args,"--again"])).stdout);
+    expect(rerun.ok).toBe(true);
+    expect(rerun.runId).not.toBe(accepted);
+  },90000);
 
   it("断连恢复视角：runs status / review export 从不同目录重新查询（不重复启动 run）", { timeout: 120_000 }, async () => {
     // 先跑一轮拿 runId
