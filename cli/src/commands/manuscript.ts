@@ -99,10 +99,11 @@ export async function manuscript(
         text: (await file(first!)).toString("utf8").trim(),
       });
     case "improve":
-      size(2);
+      if (first !== undefined && first !== "apply_once" && first !== "suggest_only") usage("润色策略为 apply_once 或 suggest_only");
+      size(first === undefined ? 2 : 3);
       return client.postJson(base + "/workflows", {
         kind: "existing_paper_improvement",
-        stylePolicy: "suggest_only",
+        stylePolicy: first ?? "suggest_only",
       });
     case "journal":
       size(4);

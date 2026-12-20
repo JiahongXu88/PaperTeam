@@ -199,7 +199,17 @@ describe.skipIf(!e2eEnabled)("CLI 真实后端 E2E（scripted runtime）", () =>
     const restored=await invoke("versions",project);
     expect(restored.current).toBeGreaterThan(after.current);
     expect(await readFile(tex,"utf8")).toBe(original);
-    const job=await invoke("improve",project);
+    const job=await invoke("improve",project,"apply_once");
+    const waited=await runCli(["runs","wait",job.runId,"--timeout","45","--json"]);
+    const pending=JSON.parse(waited.stdout).run;
+    expect(pending?.status,waited.stdout).toBe("awaiting_input");
+    const decision=join(workDir,"取消决定.json");
+    const request={runId:job.runId,stageId:pending.awaiting.stageId,updatedAt:pending.updatedAt,decision:"cancel"};
+    await writeFile(decision,JSON.stringify({...request,updatedAt:"stale"}));
+    expect((await runCli(["runs","resume",job.runId,decision,"--json"])).exitCode).toBe(2);
+    await writeFile(decision,JSON.stringify(request));
+    const resumed=await runCli(["runs","resume",job.runId,decision,"--json"]);
+    expect(JSON.parse(resumed.stdout).run?.status,resumed.stdout).toBe("cancelled");
     const cancel=await runCli(["runs","cancel",job.runId,"--json"]);
     expect(cancel.exitCode,cancel.stdout).toBe(0);
   },90000);
