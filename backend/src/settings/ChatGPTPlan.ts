@@ -154,6 +154,7 @@ export class ChatGPTPlan {
                 api: "openai-responses" as const,
                 input: m.input,
                 reasoning: m.reasoning,
+                ...(m.thinkingLevelMap ? { thinkingLevelMap: m.thinkingLevelMap } : {}),
                 cost: m.cost,
                 contextWindow: m.contextWindow,
                 maxTokens: m.maxTokens,

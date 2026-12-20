@@ -47,7 +47,8 @@ it("isolates subscription from OpenAI API key, checks signed ID, discovers model
       .setExpirationTime("5m")
       .setSubject("test")
       .sign(privateKey);
-    const model = pi.getModels("openai")[0]!;
+    const model = pi.getModel("openai", "gpt-6.1-sol")!;
+    expect(model.thinkingLevelMap?.off).toBeNull();
     let refreshed = false;
     let limited = false;
     let revoked = false;
@@ -95,6 +96,7 @@ it("isolates subscription from OpenAI API key, checks signed ID, discovers model
             stream: true,
             tools: [{ name: "lookup" }],
           });
+          expect(payload.reasoning?.effort).not.toBe("none");
           expect(payload.max_output_tokens).toBeUndefined();
           expect(payload.temperature).toBeUndefined();
           const item = {
