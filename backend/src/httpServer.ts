@@ -435,7 +435,7 @@ async function handleRequest(
     });
     return;
   }
-  const plan = /^\/api\/chatgpt\/(login|logout|status|models|check)$/.exec(pathname);
+  const plan = /^\/api\/chatgpt\/(login|logout|status|models|check|switch)$/.exec(pathname);
   if (plan) {
     res.setHeader("Cache-Control","no-store");
     const local = /^(127\.0\.0\.1|localhost)(:\d+)?$/;

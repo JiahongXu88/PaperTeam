@@ -1,3 +1,4 @@
+vi.hoisted(() => { vi.stubEnv("PAPERTEAM_CHATGPT_PROXY", undefined); });
 import { createServer } from "node:http";
 import { it, expect, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -40,7 +41,7 @@ it("isolates subscription from OpenAI API key, checks signed ID, discovers model
     const params = new URL(start.url).searchParams;
     const issuer = "https://auth.openai.com";
     const { publicKey, privateKey } = await generateKeyPair("RS256");
-    const id = await new SignJWT({ nonce: params.get("nonce") })
+    let id = await new SignJWT({ nonce: params.get("nonce") })
       .setProtectedHeader({ alg: "RS256" })
       .setIssuer(issuer)
       .setAudience("test-client")
@@ -85,6 +86,10 @@ it("isolates subscription from OpenAI API key, checks signed ID, discovers model
           return Response.json({
             models: [
               { slug: model.id, visibility: "list" },
+              { slug: "gpt-6.3-astra", visibility: "list" },
+              { slug:"future-sol", visibility:"list", context_window:120000, input_modalities:["text","image"],
+                supported_reasoning_levels:[{effort:"medium"},{effort:"high"}] },
+              { slug: "future-unlisted-in-pi", visibility: "list" },
               { slug: "hidden", visibility: "hide" },
             ],
           });
@@ -124,7 +129,7 @@ it("isolates subscription from OpenAI API key, checks signed ID, discovers model
           );
         }
         if (path === "/revoke") {
-          expect(String(init.body)).toContain("token=fixture-renewed");
+          expect(String(init.body)).toContain(refreshed ? "token=fixture-renewed" : "token=fixture-refresh");
           revoked = true;
           return new Response("");
         }
@@ -144,13 +149,26 @@ it("isolates subscription from OpenAI API key, checks signed ID, discovers model
     );
     expect(await plan.action("status")).toMatchObject({
       connected: true,
-      models: [model.id],
+      models: [model.id, "gpt-6.3-astra", "future-sol"], liveModels:["future-sol"],
+      accountModelCount: 4,
+      unavailable: [{id:"future-unlisted-in-pi",reason:"CAPABILITIES_INCOMPLETE"}],
       problem: undefined,
+    });
+    expect(pi.getModel("paperteam-chatgpt","future-sol")).toMatchObject({
+      contextWindow:120000, maxTokens:30000, input:["text","image"],
+      thinkingLevelMap:{off:null,medium:"medium",high:"high"},
     });
     expect(pi.getModel("paperteam-chatgpt", model.id)?.baseUrl).toBe(
       "https://api.openai.com/v1",
     );
-    await pi.getAuth("paperteam-chatgpt",{minOAuthValidityMs:7200000});
+    const restarted = await ModelRuntime.create({
+      authPath: join(dir,"auth.json"), modelsPath: join(dir,"models.json"),
+    });
+    const restored = await ChatGPTPlan.create(restarted,dir);
+    expect(await restored.action("status")).toMatchObject({
+      connected:true,accountModelCount:4,liveModels:["future-sol"],
+    });
+    await restarted.getAuth("paperteam-chatgpt",{minOAuthValidityMs:7200000});
     expect(refreshed).toBe(true);
     limited=true;
     expect(await plan.action("models")).toMatchObject({problem:"USAGE_LIMIT",connected:true});
@@ -174,8 +192,27 @@ it("isolates subscription from OpenAI API key, checks signed ID, discovers model
     );
     expect(reply.stopReason, reply.errorMessage).toBe("toolUse");
     expect(reply.content).toMatchObject([{ type: "toolCall", name: "lookup" }]);
-    expect((await plan.action("logout")).connected).toBe(false);
+    const switchStart = await plan.action("switch");
     expect(revoked).toBe(true);
+    expect(switchStart).toMatchObject({connected:false, models:[], busy:true});
+    const next = new URL(switchStart.url!).searchParams;
+    expect(next.get("client_id")).toBe("dynamic_agent_client");
+    expect(next.get("ext_agent_host_id")).toBe(params.get("ext_agent_host_id"));
+    id = await new SignJWT({nonce:next.get("nonce")}).setProtectedHeader({alg:"RS256"})
+      .setIssuer(issuer).setAudience("other-client").setExpirationTime("5m").setSubject("other").sign(privateKey);
+    refreshed=false;
+    const other = new URL(next.get("redirect_uri")!);
+    other.search = new URLSearchParams({state:next.get("state")!,client_id:"other-client",code:"fake"}).toString();
+    await localFetch(other);
+    await vi.waitFor(async () => expect(await plan.action("status")).toMatchObject({
+      connected:true, busy:false, problem:undefined,
+    }));
+    const dynamicReply = await pi.completeSimple(pi.getModel("paperteam-chatgpt","future-sol")!, {
+      messages:[{role:"user",content:"use lookup",timestamp:Date.now()}],
+      tools:[{name:"lookup",description:"synthetic",parameters:{type:"object",properties:{}}}],
+    });
+    expect(dynamicReply.stopReason).toBe("toolUse");
+    expect((await plan.action("logout")).connected).toBe(false);
   } finally {
     vi.unstubAllGlobals();
     await rm(dir, { recursive: true, force: true });

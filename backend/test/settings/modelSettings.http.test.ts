@@ -122,7 +122,7 @@ describe("HTTP /api/settings/model（M4.3.7.5）", () => {
     const body = await getJson(server, "/api/settings/model");
     const settings = body["settings"] as Record<string, unknown>;
     expect(settings["runtimePhase"]).toBe("healthy");
-    expect(settings["runtimeVersion"]).toBe("1.0.1");
+    expect(settings["runtimeVersion"]).toBe("1.10.0");
     expect(settings["configurationSource"]).toBe("not_configured");
     expect(settings["apiKeyConfigured"]).toBe(false);
     expect(Object.keys(settings)).not.toContain("apiKey");

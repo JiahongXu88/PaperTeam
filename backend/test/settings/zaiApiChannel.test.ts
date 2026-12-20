@@ -308,12 +308,12 @@ describe("Z.AI 通道：GLM-5.3 Test Connection reasoning", () => {
     await service.testConnection({ model: "zai-coding-cn/glm-5.3", apiKey: "k" });
     expect(calls[0]!.options["reasoning"]).toBe("low");
 
-    // zai-coding-cn/glm-4.6v：reasoning 但无 thinkingLevelMap → off 可用 → off
-    const glm46v = harness.modelRuntime.getModel("zai-coding-cn", "glm-4.6v");
-    expect(glm46v).toBeDefined();
+    // zai/glm-4.7：reasoning 但无 thinkingLevelMap → off 可用 → off
+    const glm47 = harness.modelRuntime.getModel("zai", "glm-4.7");
+    expect(glm47).toBeDefined();
     calls.splice(0);
-    const glm46vService = serviceWithCapturedCompleteSimple(calls, { model: glm46v });
-    await glm46vService.testConnection({ model: "zai-coding-cn/glm-4.6v", apiKey: "k" });
+    const glm47Service = serviceWithCapturedCompleteSimple(calls, { model: glm47 });
+    await glm47Service.testConnection({ model: "zai/glm-4.7", apiKey: "k" });
     expect(calls[0]!.options["reasoning"]).toBeUndefined();
 
     // zai/glm-5.2（全球目录）：thinkingLevelMap.off = "none" → off 可用 → off

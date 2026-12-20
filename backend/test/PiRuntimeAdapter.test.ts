@@ -3291,7 +3291,9 @@ describe("PiRuntimeAdapter（Level 2：真实 SDK + faux model）", () => {
     // faux 按文本长度估算 token（list-price 成本恒 0）——验证的是「Pi 原生
     // usage 直通 run 级统计」，不是具体数值
     expect(task.usage).toBeDefined();
-    expect(task.usage?.inputTokens).toBeGreaterThan(0);
+    // Pi 1.10 faux sessions classify every input token as a cache read or write.
+    expect(task.usage?.inputTokens).toBe(0);
+    expect(task.usage?.cacheWriteTokens).toBeGreaterThan(0);
     expect(task.usage?.outputTokens).toBeGreaterThan(0);
     expect(task.usage?.contextTokens).toBeGreaterThan(0);
     expect(task.usage?.assistantTurns).toBe(1);
@@ -3327,7 +3329,10 @@ describe("PiRuntimeAdapter（Level 2：真实 SDK + faux model）", () => {
     expect(task.status).toBe("completed");
     expect(task.output).toContain("两轮完成");
     expect(task.usage?.assistantTurns).toBe(2);
-    expect(task.usage?.inputTokens).toBeGreaterThan(0);
+    expect(task.usage?.cacheReadTokens).toBeGreaterThan(0);
+    // Pi 1.10 faux sessions classify every input token as a cache read or write.
+    expect(task.usage?.inputTokens).toBe(0);
+    expect(task.usage?.cacheWriteTokens).toBeGreaterThan(0);
     expect(task.usage?.outputTokens).toBeGreaterThan(0);
     await adapter.close();
   }, 60_000);

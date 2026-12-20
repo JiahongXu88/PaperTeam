@@ -7,4 +7,4 @@
  * pi-mcp / chord / pi-codemode）随主包同版本发布，实测全部 resolved
  * 到同一版本，无多版本漂移。
  */
-export const PI_RUNTIME_VERSION = "1.0.1";
+export const PI_RUNTIME_VERSION = "1.10.0";

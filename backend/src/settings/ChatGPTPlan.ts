@@ -3,6 +3,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { liveCapabilities, readListedModel, type ListedModel } from "./chatGPTCatalog.js";
 import { chatGPTTransport } from "./chatGPTTransport.js";
 import { customFetch, createRemoteJWKSet, jwtVerify } from "jose";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
@@ -18,7 +19,7 @@ type Profile = {
   host: string;
   client?: string;
   subject?: string;
-  models: { id: string; name: string }[];
+  models: ListedModel[];
 };
 
 const transport = chatGPTTransport();
@@ -118,6 +119,8 @@ export class ChatGPTPlan {
         return first;
       },
     );
+    // Pi resolves OAuth only after provider registration. Never erase bindings
+    // based on the startup snapshot. Only explicit logout/switch may clear them.
     const service = new ChatGPTPlan(pi, dir, profile);
     service.register();
     return service;
@@ -143,9 +146,10 @@ export class ChatGPTPlan {
           { ...options, fetch: transport, maxRetries: 0 },
         );
       },
-      models: this.profile.models.flatMap(({ id, name }) => {
-        const m = this.pi.getModel("openai", id);
-        // Only expose slugs with known Pi limits and pricing for budget guards.
+      models: this.profile.models.flatMap((entry) => {
+        const {id,name} = entry;
+        if (entry.restricted) return [];
+        const m = this.pi.getModel("openai", id) ?? liveCapabilities(entry);
         return m
           ? [
               {
@@ -284,23 +288,27 @@ export class ChatGPTPlan {
         headers: { Authorization: "Bearer " + key },
       })
     ).json()) as {
-      models: { visibility: string; slug: string; display_name: string }[];
+      models: Record<string,unknown>[];
     };
-    this.profile.models = body.models
-      .filter((m: { visibility: string }) => m.visibility === "list")
-      .map((m: { slug: string; display_name: string }) => ({
-        id: m.slug,
-        name: m.display_name ?? m.slug,
-      }));
+    this.profile.models = body.models.flatMap(readListedModel);
     await this.save();
     this.register();
   }
   private status() {
+    const models = this.pi.getModels(provider).map((m) => m.id);
+    const available = new Set(models);
+    const unavailable = this.profile.models
+      .filter(({id}) => !available.has(id))
+      .map(({id, name, restricted}) => ({
+        id, name, reason: restricted ? "RESTRICTED" : "CAPABILITIES_INCOMPLETE",
+        message: restricted ? "该模型仅限指定的 OpenAI 环境使用。" : "暂缺兼容的上下文、输入或推理配置。请刷新可用模型，仍不可用时请检查 PaperTeam 更新。",
+      }));
     return {
       connected: this.pi.isUsingOAuth(provider),
       busy: this.busy,
       problem: this.problem,
-      models: this.pi.getModels(provider).map((m) => m.id),
+      liveModels: models.filter(id => !this.pi.getModel("openai", id)),
+      models, unavailable, accountModelCount: this.profile.models.length,
       usage: "https://chatgpt.com/settings/usage",
     };
   }
@@ -315,9 +323,15 @@ export class ChatGPTPlan {
       return { reachable: false, problem: error instanceof PlanFailure ? error.message : "DISCOVERY_INVALID" };
     }
   }
-  async action(op: string) {
+  async action(op: string): Promise<ReturnType<ChatGPTPlan["status"]> & {url?: string | undefined}> {
     if (op === "status") return this.status();
     if (this.busy) return {...this.status(),problem:"LOGIN_OR_ACCOUNT_OPERATION_PENDING"};
+    if (op === "switch") {
+      // Explicitly end the old session before requesting a new registration.
+      const previous = await this.action("logout");
+      if (previous.problem || previous.connected) return previous;
+      return this.action("login");
+    }
     this.busy = true;
     this.problem = undefined;
     if (op === "login") {
@@ -362,7 +376,7 @@ export class ChatGPTPlan {
           this.problem = "REMOTE_REVOCATION_UNCONFIRMED";
         }
         await this.pi.logout(provider);
-        this.profile.models = [];
+        this.profile = { host: this.profile.host, models: [] };
         await this.save();
         this.register();
       }
