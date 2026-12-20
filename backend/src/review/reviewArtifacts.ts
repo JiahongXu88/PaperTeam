@@ -133,6 +133,8 @@ export interface QualityGateArtifact {
 }
 
 export class ReviewArtifactStore {
+  // Cache only a file number. Never retain manuscripts or trust a cached identity.
+  private readonly reportHints = new Map<string, number>();
   constructor(private readonly projects: ProjectStore) {}
 
   // ---- M13.7.10：写作计划 / 学术重复报告 ----
@@ -266,6 +268,7 @@ export class ReviewArtifactStore {
   async saveExistingReview(projectId: string, round: number, report: unknown): Promise<string> {
     const fileName = this.existingReviewFileName(round);
     await writeJsonAtomic(join(this.projects.reviewsDir(projectId), fileName), report);
+    this.reportHints.clear();
     return `reviews/${fileName}`;
   }
 
@@ -421,6 +424,13 @@ export class ReviewArtifactStore {
     projectId: string,
     runId: string,
   ): Promise<{ report: Record<string, unknown>; round: number } | null> {
+    const key = JSON.stringify([projectId, runId]);
+    const hint = this.reportHints.get(key);
+    if (hint !== undefined) {
+      const report = await this.readJson<Record<string, unknown>>(projectId, this.existingReviewFileName(hint));
+      if (report?.["runId"] === runId) return { report: guardExistingReview(report), round: hint };
+      this.reportHints.delete(key);
+    }
     const rounds = await this.rounds(projectId, EXISTING_REVIEW_PATTERN);
     for (const round of rounds) {
       const report = await this.readJson<Record<string, unknown>>(
@@ -428,6 +438,8 @@ export class ReviewArtifactStore {
         this.existingReviewFileName(round),
       );
       if (report !== null && report["runId"] === runId) {
+        if (this.reportHints.size >= 256) this.reportHints.delete(this.reportHints.keys().next().value!);
+        this.reportHints.set(key, round);
         return { report: guardExistingReview(report), round };
       }
     }

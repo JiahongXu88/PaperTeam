@@ -273,6 +273,7 @@ import {
   normalizeSectionKey,
   type ClaimRepairDirective,
 } from "../review/claimGrounding.js";
+import { describeReviewModes, reviewLimit } from "../review/reviewModes.js";
 import { reconcileReviewEvidence } from "../review/reviewEvidence.js";
 import { auditExperimentFacts } from "../review/experimentFactAudit.js";
 import { auditMethodFacts, methodFactPatchViolations, type AuditText, type MethodFactAuditResult } from "../experiments/methodFacts.js";
@@ -728,11 +729,6 @@ export function orderInstructionsForPlannerAliases<T extends { status: string; s
 }
 /** 手动追加修订轮数（HITL revise_more）的绝对上限 */
 const MAX_MANUAL_REVISION_ROUNDS = 3;
-/** 单轮 section review 的章节上限（超出部分如实记录为 skipped） */
-function reviewLimit(request: Record<string,unknown> | undefined, configured:number) {
-  const max=request?.["reviewProfile"]==="submission" ? 80 : 40;
-  return configured > 0 ? Math.min(configured,max) : max;
-}
 /** 少于此字符数的章节只是标题行 / 编号，没有可审阅的内容 */
 const MIN_REVIEW_SECTION_CHARS = 80;
 /** 单节审阅的节内重试次数与退避（Provider 503 / 限流常在几秒到几十秒内恢复） */
@@ -10571,16 +10567,7 @@ function reviewAggregateStage(services: WorkflowServices): StageSpec {
         runId: ctx.state.runId,
         generatedAt: new Date().toISOString(),
         citationSemanticMode,
-        reviewModes: {
-          profile:ctx.state.request?.["reviewProfile"] ?? "custom",
-          sectionLimit:reviewLimit(ctx.state.request,services.review.reviewSectionLimit),
-          global:!fullpaperResult ? "off" : fullpaperResult["extractParseFailed"] || fullpaperResult["critiqueParseFailed"] ? "parse_failed" : "executed",
-          citationRequested:citationSemanticMode,
-          citationRecords:citationClaims?.length ?? 0,
-          citationGap:ctx.state.stageResults["citation.metadata"]?.["notEvaluated"] ?? null,
-          visual:"not_evaluated",
-          experiment:ctx.state.request?.["evidenceBinding"] ? "partial" : "not_requested",
-        },
+        reviewModes: describeReviewModes(ctx.state, services.review.reviewSectionLimit, citationSemanticMode, citationClaims?.length ?? 0),
         evidenceAudit: await reconcileReviewEvidence(ctx.projectId,ctx.state.runId,ctx.state.request?.["evidenceBinding"],
           services.paper.store,services.experimentPackages,document),
         exportSnapshot: {
