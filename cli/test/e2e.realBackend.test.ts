@@ -101,6 +101,7 @@ describe.skipIf(!e2eEnabled)("CLI 真实后端 E2E（scripted runtime）", () =>
         // 项目数据根显式指向临时目录（缺省是相对 cwd 的 ./projects）
         PROJECTS_ROOT: join(runtimeRoot, "projects"),
         PAPERTEAM_TEST_RUNTIME: "scripted",
+        PAPERTEAM_RESEARCH_EGRESS: "deny",
         CITATION_METADATA_ENABLED: "0",
         NO_COLOR: "1",
       },
@@ -182,6 +183,12 @@ describe.skipIf(!e2eEnabled)("CLI 真实后端 E2E（scripted runtime）", () =>
     expect(report["runId"]).toBe(parsed["runId"]);
     expect(report["reviewModes"]).toMatchObject({profile:"submission",sectionLimit:80,citationRequested:"full",visual:"not_evaluated"});
     expect(report["kind"]).toBe("existing_paper_review");
+    const policy = await runCli(["egress","--json"]);
+    expect(JSON.parse(policy.stdout).data.researchFetch).toBe("deny");
+    const summary = await runCli(["handoff",artifacts["json"]!,"--json"]);
+    expect(JSON.parse(summary.stdout).data.findings).toBeGreaterThanOrEqual(0);
+    expect(summary.stdout).not.toContain(String(parsed["runId"]));
+    expect(summary.stdout).not.toContain("合成 稿件");
     // 输入哈希与磁盘事实一致
     const input = parsed["input"] as Record<string, unknown>;
     expect(input["sha256"]).toBe(createHash("sha256").update(await readFile(pdfPath)).digest("hex"));

@@ -1,0 +1,1 @@
+{"source":"synthetic","annotators":[],"rules":"one explicit verdict per claim, null if not evaluated","budget":3,"developmentFamilies":["train"],"cases":[{"id":"1","family":"test-a","error":true},{"id":"2","family":"test-b","error":false},{"id":"3","family":"test-b","error":true}]}

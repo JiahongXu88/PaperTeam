@@ -423,6 +423,18 @@ async function handleRequest(
     return;
   }
 
+  if (pathname === "/api/egress" && method === "GET") {
+    const settings = await services.modelSettings?.getStatus();
+    sendJson(res,200,{
+      researchFetch: process.env["PAPERTEAM_RESEARCH_EGRESS"] === "deny" ? "deny" : "allow",
+      researchMaterials:["queries","bibliographic metadata","full-text locators"],
+      model:settings?.model ?? null,
+      roles:settings?.agents?.map(a=>({role:a.key,model:a.effective ?? null})),
+      modelMaterials:["prompts","manuscript and evidence excerpts","tool results","images when vision is enabled"],
+      boundary:"Research fetch only. Model calls, OAuth, other tools and subprocesses are separate. Provider retention unknown. Local project artifacts persist.",
+    });
+    return;
+  }
   const plan = /^\/api\/chatgpt\/(login|logout|status|models)$/.exec(pathname);
   if (plan) {
     res.setHeader("Cache-Control","no-store");

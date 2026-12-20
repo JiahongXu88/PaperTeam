@@ -68,6 +68,8 @@ export async function startBackend(): Promise<void> {
   let config;
   try {
     config = loadConfig();
+    if (!["allow","deny"].includes(process.env["PAPERTEAM_RESEARCH_EGRESS"] ?? "allow"))
+      throw new Error("PAPERTEAM_RESEARCH_EGRESS must be allow or deny");
   } catch (error) {
     if (error instanceof ConfigError) {
       throw new ConfigError(`配置加载失败：${error.message}`);
@@ -362,7 +364,9 @@ export async function startBackend(): Promise<void> {
       ...(config.citation.contactEmail ? { contactEmail: config.citation.contactEmail } : {}),
     },
     search: config.search,
-    researchFetch: researchRouter.fetch,
+    researchFetch: process.env["PAPERTEAM_RESEARCH_EGRESS"] === "deny"
+      ? async () => { throw new Error("RESEARCH_EGRESS_DENIED"); }
+      : researchRouter.fetch,
     fullText: { batchConcurrency: config.fullText.batchConcurrency },
     // M10.2 Vision 模型接入：scripted seam（测试）或共享 ModelRuntime（生产，
     // 与 adapter / ModelSettingsService 同一实例）。偏好解析：显式 visionModel

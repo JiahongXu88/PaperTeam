@@ -26,6 +26,8 @@ const HELP = `paperteam ${VERSION} — PaperTeam 终端审稿与实验材料导�
 用法：
   paperteam chatgpt select --model <slug> [--role <agent>] [--json]
   paperteam chatgpt login|status|models|logout [--json]
+  paperteam egress [--json]
+  paperteam handoff <report.json> [--json]
   paperteam doctor [--json]
       检查 Node / 后端可达 / Runtime / 模型配置 / PDF 工具链
 
@@ -129,6 +131,23 @@ async function dispatch(command: string, rest: readonly string[], interruptSigna
         const failed = !!result["problem"];
         emitJsonIfRequested(flags,{schemaVersion:"1",command:"chatgpt "+op,ok:!failed,error:failed ? {code:String(result["problem"]),message:"请检查 ChatGPT 连接和用量"} : null,...result},reporter);
         return failed ? 1 : 0;
+      });
+    case "egress":
+    case "handoff":
+      return withClient(rest,new Set([]),async(client,_global,flags,args,reporter)=>{
+        if (args.length !== (command==="egress" ? 0 : 1)) throw new CliError({code:"USAGE",message:"egress 或 handoff <report.json>",exitCode:2});
+        const data = command==="egress" ? await client.getJson("/api/egress") : await (async()=>{
+          const {readFile}=await import("node:fs/promises");
+          const record=JSON.parse(await readFile(args[0]!,"utf8"));
+          if(record.kind!=="existing_paper_review" || !Array.isArray(record.findings)) throw new CliError({code:"USAGE",message:"需要审稿报告",exitCode:2});
+          const count=(v:unknown)=>Number.isSafeInteger(v) && Number(v)>=0 ? v : null;
+          return {findings:record.findings.length,sectionsReviewed:count(record.review?.sectionsReviewed),
+            sectionsTotal:count(record.review?.sectionsTotal),visualEvaluated:false,
+            evidenceRequested:record.evidenceAudit?.status==="partial",scope:"aggregate counts only"};
+        })();
+        reporter.info(JSON.stringify(data,null,2));
+        emitJsonIfRequested(flags,{schemaVersion:"1",command,ok:true,error:null,data},reporter);
+        return 0;
       });
     case "doctor":
       return await withClient(rest, new Set([]), async (client, _global, flags, _positionals, reporter) => {
