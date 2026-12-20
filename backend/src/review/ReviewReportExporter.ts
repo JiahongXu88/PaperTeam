@@ -142,6 +142,7 @@ export interface ReviewExportInput {
   report: {
     round: number;
     generatedAt: string;
+    reviewModes?: {sectionLimit:number;global:string;profile:string};
     evidenceAudit?: {status:string;scope?:string;reason?:string};
     /** 本轮语义核验模式（off 时报告不携带语义统计；缺省按 full 解释——旧轮兼容） */
     citationSemanticMode?: CitationSemanticMode;
@@ -318,6 +319,7 @@ export class ReviewReportExporter {
       "",
     );
 
+    if (report.reviewModes) push("配置 "+report.reviewModes.profile+" · 分节上限 "+report.reviewModes.sectionLimit+" · 全局 "+report.reviewModes.global+" · 视觉未评估","");
     if (report.evidenceAudit) {
       push("## 实验事实对账", "", report.evidenceAudit.scope ?? report.evidenceAudit.reason ?? "未知", "");
       if (report.evidenceAudit.status === "partial")

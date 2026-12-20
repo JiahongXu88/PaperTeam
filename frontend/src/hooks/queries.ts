@@ -363,6 +363,7 @@ export function useCreateWorkflowRun() {
     mutationFn: ({
       projectId,
       kind,
+      reviewProfile,
       reviewEvidence,
       citationSemanticMode,
       stylePolicy,
@@ -371,6 +372,7 @@ export function useCreateWorkflowRun() {
       projectId: string;
       /** M11.2.1：可省略——后端回落 project.workflowKind（documentType 派生） */
       kind?: WorkflowKind;
+      reviewProfile?: string;
       reviewEvidence?: string;
       citationSemanticMode?: CitationSemanticMode;
       /** M5.4 语言润色策略（idea / improvement；Quick Review 不发送） */
@@ -379,6 +381,7 @@ export function useCreateWorkflowRun() {
       survey?: { yearFrom?: number; yearTo?: number; targetLength?: string; targetJournal?: string };
     }) =>
       createWorkflowRun(projectId, kind, {
+        ...(reviewProfile ? {reviewProfile} : {}),
         ...(reviewEvidence ? {reviewEvidence} : {}),
         ...(citationSemanticMode !== undefined ? { citationSemanticMode } : {}),
         ...(stylePolicy !== undefined ? { stylePolicy } : {}),

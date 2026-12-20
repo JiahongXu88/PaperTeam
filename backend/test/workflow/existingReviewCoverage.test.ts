@@ -271,3 +271,28 @@ describe("existing_paper_review：正文覆盖清单 + grounding + 聚类（全�
     },
   );
 });
+
+it("submission schedules section 41 while quick review records its omission",async()=>{
+  const pages=Array.from({length:41},(_,i)=>i+1);
+  const {runtime,calls}=makeRuntime();
+  const stack=await startTestStack(runtime,{
+    registerCleanup:fn=>cleanups.push(fn),
+    paperParser:{...fakeParser,async parseFile():Promise<RawPdfExtraction>{
+      return {ok:true,parser:{id:"fake",version:"1"},pageCount:41,title:"Synthetic long document",
+        toc:pages.map(n=>[1,"Topic "+n,n]),blocks:pages.map(page=>({page,text:("Topic "+page+" shows synthetic data. ").repeat(22)})),
+        totalChars:24000,notes:[]};
+    }},
+  });
+  const created=await stack.request("POST","/api/projects/import-pdf",{fileName:"long.pdf",contentBase64:Buffer.from("%PDF-1.5\nlong").toString("base64"),goal:"review_only"});
+  const projectId=(created.body["project"] as {id:string}).id;
+  for(const deep of [false,true]){
+    calls.length=0;
+    const start=await stack.request("POST","/api/projects/"+projectId+"/workflows",{kind:"existing_paper_review",...(deep?{reviewProfile:"submission"}:{})});
+    const run=await waitForRun(stack,start.body["runId"] as string);
+    expect(run["status"],JSON.stringify(run["error"])).toBe("completed");
+    expect(calls.some(c=>c.contextScope==="review/section/sec41")).toBe(deep);
+    const stages=run["stageResults"] as Record<string,Record<string,unknown>>;
+    expect(stages["citation.metadata"]!["notEvaluated"]).toBe("no_extracted_references");
+    expect(stages["review.sections"]!["skippedSections"]).toBe(deep?0:1);
+  }
+},90000);

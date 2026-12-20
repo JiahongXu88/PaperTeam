@@ -438,6 +438,7 @@ export interface ReviewCoverageView {
 
 /** GET /api/projects/:id/paper-review 的聚合报告（无报告为 null） */
 export interface ExistingReviewReportView {
+  reviewModes?: {sectionLimit:number;global:string};
   evidenceAudit?: {status:string;scope?:string;reason?:string};
   schemaVersion: number;
   kind: "existing_paper_review";

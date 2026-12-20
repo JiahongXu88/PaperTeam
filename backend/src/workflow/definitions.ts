@@ -729,7 +729,10 @@ export function orderInstructionsForPlannerAliases<T extends { status: string; s
 /** 手动追加修订轮数（HITL revise_more）的绝对上限 */
 const MAX_MANUAL_REVISION_ROUNDS = 3;
 /** 单轮 section review 的章节上限（超出部分如实记录为 skipped） */
-const MAX_REVIEW_SECTIONS = 40;
+function reviewLimit(request: Record<string,unknown> | undefined, configured:number) {
+  const max=request?.["reviewProfile"]==="submission" ? 80 : 40;
+  return configured > 0 ? Math.min(configured,max) : max;
+}
 /** 少于此字符数的章节只是标题行 / 编号，没有可审阅的内容 */
 const MIN_REVIEW_SECTION_CHARS = 80;
 /** 单节审阅的节内重试次数与退避（Provider 503 / 限流常在几秒到几十秒内恢复） */
@@ -10175,8 +10178,7 @@ function citationExtractStage(services: WorkflowServices): StageSpec {
       return { references: result.references.length, callouts: result.callouts.length, reused };
     },
     async verifyDod(ctx) {
-      const summary = await services.paper.citationIntegrity.summary(ctx.projectId);
-      return summary.extracted ? [] : ["引用提取产物不存在"];
+      return await services.paper.store.hasExtractionFiles(ctx.projectId) ? [] : ["引用提取产物缺失或损坏"];
     },
   };
 }
@@ -10191,6 +10193,8 @@ function citationMetadataStage(services: WorkflowServices): StageSpec {
     timeoutMs: services.stageTimeoutMs,
     retryable: ["transient", "timeout"],
     async execute(ctx) {
+      if (ctx.state.stageResults["citation.extract"]?.["references"] === 0)
+        return { notEvaluated: "no_extracted_references", checked: 0 };
       const result = await services.paper.citationIntegrity.verifyMetadata(ctx.projectId, {
         signal: ctx.signal,
       });
@@ -10223,6 +10227,8 @@ function citationClaimsStage(services: WorkflowServices): StageSpec {
     timeoutMs: services.stageTimeoutMs,
     retryable: ["transient", "timeout", "runtime_unavailable"],
     async execute(ctx) {
+      if (ctx.state.stageResults["citation.extract"]?.["references"] === 0)
+        return { notEvaluated: "no_extracted_references", checked: 0 };
       // 模式来自 run request（off 时 planner 不会进入本 stage；历史 run 缺省 full）
       const mode = readSemanticMode(ctx.state.request);
       const result = await services.paper.citationIntegrity.verifyClaims(ctx.projectId, {
@@ -10277,10 +10283,7 @@ function reviewSectionsStage(services: WorkflowServices): StageSpec {
       if (scopes.length === 0) {
         throw new BusinessError("STAGE_CONTRACT_VIOLATION", "论文没有可审阅的章节（所有章节都没有文本）");
       }
-      const sectionLimit =
-        services.review.reviewSectionLimit > 0
-          ? Math.min(services.review.reviewSectionLimit, MAX_REVIEW_SECTIONS)
-          : MAX_REVIEW_SECTIONS;
+      const sectionLimit = reviewLimit(ctx.state.request,services.review.reviewSectionLimit);
       const capped = scopes.slice(0, sectionLimit);
       const skipped = scopes.length - capped.length + emptySections;
 
@@ -10543,10 +10546,7 @@ function reviewAggregateStage(services: WorkflowServices): StageSpec {
         reviewedSectionIds: readStringList(sections["reviewedSections"]),
         failedSectionIds: readStringList(sections["failedSections"]) ?? [],
         minSectionChars: MIN_REVIEW_SECTION_CHARS,
-        sectionLimit:
-          services.review.reviewSectionLimit > 0
-            ? Math.min(services.review.reviewSectionLimit, MAX_REVIEW_SECTIONS)
-            : MAX_REVIEW_SECTIONS,
+        sectionLimit: reviewLimit(ctx.state.request,services.review.reviewSectionLimit),
       });
 
       const bySeverity: Record<FindingSeverity, number> = { critical: 0, major: 0, minor: 0, info: 0 };
@@ -10571,6 +10571,16 @@ function reviewAggregateStage(services: WorkflowServices): StageSpec {
         runId: ctx.state.runId,
         generatedAt: new Date().toISOString(),
         citationSemanticMode,
+        reviewModes: {
+          profile:ctx.state.request?.["reviewProfile"] ?? "custom",
+          sectionLimit:reviewLimit(ctx.state.request,services.review.reviewSectionLimit),
+          global:!fullpaperResult ? "off" : fullpaperResult["extractParseFailed"] || fullpaperResult["critiqueParseFailed"] ? "parse_failed" : "executed",
+          citationRequested:citationSemanticMode,
+          citationRecords:citationClaims?.length ?? 0,
+          citationGap:ctx.state.stageResults["citation.metadata"]?.["notEvaluated"] ?? null,
+          visual:"not_evaluated",
+          experiment:ctx.state.request?.["evidenceBinding"] ? "partial" : "not_requested",
+        },
         evidenceAudit: await reconcileReviewEvidence(ctx.projectId,ctx.state.runId,ctx.state.request?.["evidenceBinding"],
           services.paper.store,services.experimentPackages,document),
         exportSnapshot: {

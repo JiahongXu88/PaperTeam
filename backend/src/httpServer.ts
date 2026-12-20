@@ -695,6 +695,11 @@ async function handleRequest(
     if (services.stack !== undefined && services.stack.corpusUpgrade.isUpgrading(projectId)) {
       throw new ProjectBusyError(`项目 ${projectId} 正在执行研究语料升级：完成后再次启动 run`);
     }
+    const deep = body["reviewProfile"] === "submission";
+    if (body["reviewProfile"] !== undefined && (!deep || kind !== "existing_paper_review" ||
+        ["globalReviewMode","priorityView","citationSemanticMode"].some(k=>body[k] !== undefined))) {
+      throw new BusinessError("INVALID_REQUEST","submission 仅用于 PDF，不能同时指定全局、优先视图或引用模式");
+    }
     let evidenceBinding;
     if (body["reviewEvidence"] !== undefined) {
       if (kind !== "existing_paper_review" || !services.stack) throw new BusinessError("INVALID_REQUEST","仅 PDF 审稿可指定 reviewEvidence");
@@ -718,6 +723,7 @@ async function handleRequest(
         ? { priorityView: readPriorityViewField(body) }
         : {}),
       ...(stylePolicy !== undefined ? { stylePolicy } : {}),
+      ...(deep ? {reviewProfile:"submission",globalReviewMode:"on",priorityView:true,citationSemanticMode:"full"} : {}),
       ...(runLanguage !== undefined ? { language: runLanguage } : {}),
       ...(reviewPurpose !== undefined ? { reviewPurpose } : {}),
       ...surveyScope,

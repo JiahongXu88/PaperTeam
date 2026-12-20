@@ -242,6 +242,7 @@ export function ReviewPanel({ projectId, workflowKind, onOpenTab }: { projectId:
   const startReview = useCreateWorkflowRun();
   const invalidateOutputs = useInvalidateReviewOutputs(projectId);
   // 语义核验模式（Review 高级选项）：每次进入默认关闭，不跨项目/会话沿用
+  const [submission,setSubmission]=useState(false);
   const [reviewEvidence,setReviewEvidence]=useState("");
   const [semanticMode, setSemanticMode] = useState<CitationSemanticMode>("off");
   // M5.4 语言润色策略：只随「开始系统性改进」发送；快速 Review 只读，不发送
@@ -300,6 +301,9 @@ export function ReviewPanel({ projectId, workflowKind, onOpenTab }: { projectId:
               </p>
             </div>
             <div className="review-start-controls">
+            <label><input type="checkbox" checked={submission} onChange={e=>setSubmission(e.target.checked)}/>
+              投稿深审（最多 80 节、全局、引用语义 full、优先视图。增加模型调用，不含视觉）
+            </label>
             <label>实验对账（当前有效版本）
               <select value={reviewEvidence} onChange={event=>setReviewEvidence(event.target.value)}>
                 <option value="">不核查</option><option value="numeric">数值对比</option>
@@ -414,7 +418,7 @@ export function ReviewPanel({ projectId, workflowKind, onOpenTab }: { projectId:
               <button
                 type="button"
                 className="btn btn-primary"
-                onClick={() => startReview.mutate({ projectId, kind: "existing_paper_review", ...(reviewEvidence ? {reviewEvidence}:{}), citationSemanticMode: semanticMode })}
+                onClick={() => startReview.mutate({ projectId, kind: "existing_paper_review", ...(reviewEvidence ? {reviewEvidence}:{}), ...(submission ? {reviewProfile:"submission"} : {citationSemanticMode:semanticMode}) })}
                 disabled={startReview.isPending || modelNotConfigured}
                 data-testid="start-review"
               >
@@ -447,7 +451,7 @@ export function ReviewPanel({ projectId, workflowKind, onOpenTab }: { projectId:
                 <label htmlFor="review-semantic-mode">引用语义核验</label>
                 <select
                   id="review-semantic-mode"
-                  value={semanticMode}
+                  disabled={submission} value={submission ? "full" : semanticMode}
                   onChange={(event) => setSemanticMode(event.target.value as CitationSemanticMode)}
                   data-testid="semantic-mode-select"
                 >
@@ -739,6 +743,7 @@ function ReportBlock({
 
   return (
     <div className="review-report" data-testid="review-report">
+      {report.reviewModes && <p>分节上限 {report.reviewModes.sectionLimit} · 全局 {report.reviewModes.global} · 视觉未评估</p>}
       {report.evidenceAudit && <details><summary>实验对账 · {report.evidenceAudit.scope ?? report.evidenceAudit.reason}</summary>
         <pre>{JSON.stringify(report.evidenceAudit,null,2)}</pre></details>}
       <div className="review-summary">

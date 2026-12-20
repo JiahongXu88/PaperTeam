@@ -91,6 +91,17 @@ export class PaperStore {
     }
   }
 
+  /** An empty extraction is a valid artifact pair, not evidence of verified citations. */
+  async hasExtractionFiles(projectId: string): Promise<boolean> {
+    try {
+      const dir = this.citationDir(projectId);
+      const files = await Promise.all(["references.json", "callouts.json"].map(name => readFile(join(dir, name), "utf8")));
+      return files.every(text => Array.isArray(JSON.parse(text)));
+    } catch {
+      return false;
+    }
+  }
+
   async loadReferences<T>(projectId: string): Promise<T[]> {
     try {
       const raw = JSON.parse(

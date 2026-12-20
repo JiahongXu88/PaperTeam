@@ -166,7 +166,7 @@ describe.skipIf(!e2eEnabled)("CLI 真实后端 E2E（scripted runtime）", () =>
 
   it("review --wait 全链路：导入 → run → 完成 → run-scoped 导出（真实编排器与持久化）", { timeout: 300_000, retry: 0 }, async () => {
     const outDir = join(workDir, "导出 目录");
-    const result = await runCli(["review", pdfPath, "--out", outDir, "--wait", "--json"], { cwd: tmpdir() });
+    const result = await runCli(["review", pdfPath, "--submission", "--out", outDir, "--wait", "--json"], { cwd: tmpdir() });
     expect(result.stderr).not.toContain("BACKEND_UNREACHABLE");
     const parsed = JSON.parse(result.stdout) as Record<string, unknown>;
     if (parsed["ok"] !== true) {
@@ -180,6 +180,7 @@ describe.skipIf(!e2eEnabled)("CLI 真实后端 E2E（scripted runtime）", () =>
     expect(markdown).toContain(String(parsed["runId"]));
     const report = JSON.parse(await readFile(artifacts["json"]!, "utf8")) as Record<string, unknown>;
     expect(report["runId"]).toBe(parsed["runId"]);
+    expect(report["reviewModes"]).toMatchObject({profile:"submission",sectionLimit:80,citationRequested:"full",visual:"not_evaluated"});
     expect(report["kind"]).toBe("existing_paper_review");
     // 输入哈希与磁盘事实一致
     const input = parsed["input"] as Record<string, unknown>;

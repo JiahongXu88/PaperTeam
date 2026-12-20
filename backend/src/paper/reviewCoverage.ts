@@ -77,7 +77,7 @@ export const REVIEW_CAPABILITY_STATEMENTS = {
       ? "引用语义核验：未开启（off；本轮没有判断被引文献是否支持正文论断）"
       : mode === "contradiction_only"
         ? "引用语义核验：仅检查明显冲突（contradiction_only；不判断引用是否充分支持论断）"
-        : "引用语义核验：完整核验（full；已逐条判断被引文献是否支持正文论断）",
+        : "引用语义核验：完整核验（full；请求判断被引文献是否支持论断，实际范围以记录为准）",
   researchEvidenceConnected: (_connected: false): string => "研究证据：未接入（本工作流不连接证据库 / 外部研究证据，不做证据核验）",
   visualContentEvaluated: (_evaluated: false): string => "视觉内容：未评估（只审阅 PDF 文本层；图像、版式与渲染效果不在范围内）",
 } as const;

@@ -22,6 +22,7 @@ export interface ReviewOptions {
   readonly replacePaper: boolean;
   readonly citationSemanticMode?: string;
   readonly globalReviewMode?: string;
+  readonly submission?: boolean;
   readonly reviewEvidence?: string;
   readonly priorityView: boolean;
   readonly timeoutS?: number;
@@ -62,6 +63,7 @@ export async function runReviewCommand(client: BackendClient, options: ReviewOpt
   const pdf = await loadPdfInput(options.pdfPath, cwd);
   options.reporter.diag(`输入：${pdf.absolutePath}（${pdf.bytes.length} bytes，sha256 ${pdf.sha256.slice(0, 12)}…）`);
 
+  if (options.submission && (options.globalReviewMode || options.citationSemanticMode || options.priorityView)) throw new CliError({code:"USAGE",message:"--submission 与单项模式互斥",exitCode:EXIT_USAGE});
   if (options.reviewEvidence && !options.projectId) throw new CliError({code:"USAGE",message:"实验对账需要 --project",exitCode:EXIT_USAGE});
   // 1. 项目解析：新项目导入 or 显式复用（稿件身份核验）
   const projectId = await resolveProject(client, options, pdf);
@@ -75,6 +77,7 @@ export async function runReviewCommand(client: BackendClient, options: ReviewOpt
   if (options.globalReviewMode !== undefined) {
     workflowBody["globalReviewMode"] = options.globalReviewMode;
   }
+  if (options.submission) workflowBody["reviewProfile"]="submission";
   if (options.reviewEvidence) workflowBody["reviewEvidence"]=options.reviewEvidence;
   if (options.priorityView) {
     workflowBody["priorityView"] = true;
@@ -206,6 +209,7 @@ export async function exportRunReport(
       round: reportResponse.round ?? null,
       generatedAt: typeof report["generatedAt"] === "string" ? report["generatedAt"] : null,
       citationSemanticMode: typeof report["citationSemanticMode"] === "string" ? report["citationSemanticMode"] : null,
+      reviewModes: report["reviewModes"] ?? null,
       evidenceAudit: report["evidenceAudit"] ?? null,
       review: projectReviewStats(report),
       coverage: projectReviewCoverage(report),

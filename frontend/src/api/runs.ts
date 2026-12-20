@@ -250,6 +250,7 @@ export async function createWorkflowRun(
    */
   kind: WorkflowKind | undefined,
   options: {
+    reviewProfile?:string;
     reviewEvidence?: string;
     citationSemanticMode?: CitationSemanticMode;
     stylePolicy?: StylePolicy;
@@ -259,6 +260,7 @@ export async function createWorkflowRun(
 ): Promise<{ runId: string; status: string; workflowKind: WorkflowKind }> {
   return apiClient.post(`/api/projects/${encodeURIComponent(projectId)}/workflows`, {
     ...(kind !== undefined ? { kind } : {}),
+    ...(options.reviewProfile ? {reviewProfile:options.reviewProfile} : {}),
     ...(options.reviewEvidence ? {reviewEvidence:options.reviewEvidence} : {}),
     ...(options.citationSemanticMode !== undefined ? { citationSemanticMode: options.citationSemanticMode } : {}),
     ...(options.stylePolicy !== undefined && kind !== "existing_paper_review" ? { stylePolicy: options.stylePolicy } : {}),
