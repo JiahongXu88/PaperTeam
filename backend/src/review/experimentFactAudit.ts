@@ -5,7 +5,7 @@
  *  - EXP_PP_PERCENT_CONFUSION：写成「X%」的提升等于快照里的百分点差（或写成「X 个百分点」却等于相对变化）——
  *    「HOTA 提升 2.6%」实为 +2.580 pp（相对 +5.46%）是本类典型；
  *  - EXP_DELTA_NOT_IN_SNAPSHOT：幅度既不等于该指标任何确定性对比的百分点差，也不等于相对变化（按显示精度区间）；
- *  - EXP_DELTA_WITHOUT_COMPARISON：给出了幅度，但快照中该指标没有任何可比较对（缺基线 / 协议不明 / 跨数据集）；
+ *  - EXP_DELTA_WITHOUT_COMPARISON：给出了幅度，但快照中所述条件下该指标没有任何可比较对（缺基线 / 协议不明 / 跨数据集）；
  *  - EXP_UNTESTED_SIGNIFICANCE：实验语境中出现「显著优于 / statistically significant / p<0.05」，快照没有任何统计检验；
  *  - EXP_SNAPSHOT_STALE：快照已失效（源变化 / 授权撤回），稿件中的实验数值需作者重新确认。
  *
@@ -138,7 +138,11 @@ export function auditExperimentFacts(
   const metricKeys = [...new Set(snapshot.facts.map((fact) => fact.metricKey))].filter((key) => key.length >= 2).sort((a, b) => b.length - a.length);
   const metricRegexes = metricKeys.map((key) => [key, metricPattern(key)] as const);
   const methodLabels = [...new Set(snapshot.facts.map((fact) => (fact.method ?? "").trim()).filter((label) => label.length >= 3))];
-  const datasetLabels = [...new Set(snapshot.facts.map((fact) => (fact.dataset ?? "").trim()).filter((label) => label.length >= 3))];
+  const fields = ["dataset", "protocol", "split", "subset"] as const;
+  const labels = fields.map(field => ({
+    field,
+    values: [...new Set(snapshot.facts.map(fact => fact[field]?.trim().toLowerCase() ?? "").filter(value => value.length >= 3))],
+  }));
   const locators = (comparison: FactComparison) => comparison.operandRefs.map((id) => factsById.get(id)?.sourceLocator ?? id);
 
   for (const { file, content } of files) {
@@ -147,8 +151,15 @@ export function auditExperimentFacts(
       const mentioned = metricRegexes.filter(([, regex]) => regex.test(plain)).map(([key]) => key);
       // 方法名比较忽略下划线（LaTeX 里 ma\\_x 与未转义的 ma_x 经纯文本化后写法不同）
       const lowered = plain.toLowerCase().replace(/_/g, "");
-      const methodsMentioned = methodLabels.filter((label) => lowered.includes(label.toLowerCase().replace(/_/g, "")));
-      const datasetsMentioned = datasetLabels.filter((label) => lowered.includes(label.toLowerCase()));
+      const methodsMentioned = methodLabels.filter((label) => metricPattern(label.replace(/_/g, "")).test(lowered));
+      const scopes = labels.map(({field,values}) => ({field, mentioned: values.filter(value => metricPattern(value).test(plain))}));
+      const named = (method: string) => methodsMentioned.some(label =>
+        method.toLowerCase().replace(/_/g, "") === label.toLowerCase().replace(/_/g, ""));
+      const inScope = (comparison: FactComparison) =>
+        scopes.every(({field,mentioned}) => !mentioned.length || mentioned.includes(comparison.context[field].toLowerCase())) &&
+        (!methodsMentioned.length || (methodsMentioned.length >= 2
+          ? named(comparison.subject.method) && named(comparison.reference.method)
+          : named(comparison.subject.method) || named(comparison.reference.method)));
       const experimental = mentioned.length > 0 || methodsMentioned.length > 0;
       const line = lineOf(sentence.content, sentence.start + (sentence.raw.length - sentence.raw.trimStart().length));
       const quote = quoteOf(sentence);
@@ -202,21 +213,15 @@ export function auditExperimentFacts(
         if (!attributed) {
           const claimedAny = absInterval(displayInterval(Math.abs(claim.value), decimalsOf(claim.raw)));
           const scope = enumerated.length >= 2 ? snapshot.comparisons.filter((comparison) => enumerated.includes(comparison.context.metricKey)) : snapshot.comparisons;
-          const hit = scope.find((comparison) => claim.kind === "pp"
+          const hit = scope.filter(inScope).find((comparison) => claim.kind === "pp"
             ? comparison.absoluteDifference.unitLabel === "pp" && overlaps(claimedAny, absInterval(comparison.absoluteDifference.interval))
             : comparison.relativeChange !== null && overlaps(claimedAny, absInterval(comparison.relativeChange.interval)));
           if (hit !== undefined) result.consistent.push({ file, line, quote, metric: hit.context.metricKey, claimedValue: claim.value, claimedKind: claim.kind, comparisonId: hit.comparisonId, operandLocators: locators(hit) });
           else result.unbound.push({ file, line, quote, claimedValue: claim.value, claimedKind: claim.kind });
           continue;
         }
-        let candidates = snapshot.comparisons.filter((comparison) => comparison.context.metricKey === metric);
-        // 句中提到 ≥2 个方法时要求对比双方都被提及（「A 比 base …」不应绑定到 B 对 base；M17.2 真实数据负例重放）
-        const named = (method: string) => methodsMentioned.some((label) => method.toLowerCase().replace(/_/g, "") === label.toLowerCase().replace(/_/g, ""));
-        const narrowed = candidates.filter((comparison) =>
-          (methodsMentioned.length === 0 ||
-            (methodsMentioned.length >= 2 ? named(comparison.subject.method) && named(comparison.reference.method) : named(comparison.subject.method) || named(comparison.reference.method))) &&
-          (datasetsMentioned.length === 0 || datasetsMentioned.some((label) => comparison.context.dataset.toLowerCase() === label.toLowerCase())));
-        if (narrowed.length > 0) candidates = narrowed;
+        // Never fall back to a different dataset or method when explicit scope has no matching pair.
+        const candidates = snapshot.comparisons.filter(comparison => comparison.context.metricKey === metric && inScope(comparison));
         if (candidates.length === 0) {
           result.findings.push({
             findingId: findingIdOf("EXP_DELTA_WITHOUT_COMPARISON", file, quote, claim.value), code: "EXP_DELTA_WITHOUT_COMPARISON", severity: "major", file, line, quote,

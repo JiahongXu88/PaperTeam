@@ -71,7 +71,7 @@ const fakeParser: PdfParser = {
       abstract: "合成摘要。",
       toc: [[1, "Introduction", 1], [1, "References", 2]] as Array<[number, string, number]>,
       blocks: [
-        { page: 1, text: "Intro: synthetic content [1]. 与基线 base 相比，ours 的 HOTA 提升了 2.6%。" + "x".repeat(600) },
+        { page: 1, text: "Intro: synthetic content [1]. 与基线 base 相比，ours 的 HOTA 提升了 2.6%。在 DS-B 上，ours 与 base 的 HOTA 提升 2.58 个百分点。" + "x".repeat(600) },
         { page: 2, text: "[1] Synthetic Reference. 2026." },
       ],
       totalChars: 800,
@@ -169,6 +169,7 @@ describe("run-scoped 报告绑定（M18.0）", () => {
     expect((await start("both")).status).toBe(400);
     const zip=buildStoreZip([
       {path:"baseline/summary.csv",data:"method,dataset,protocol,HOTA (%)\nbase,DS-A,TrackEval-v1,47.250\n"},
+      {path:"main/other.csv",data:"method,dataset,protocol,HOTA (%)\nours,DS-B,TrackEval-v1,70.5\n"},
       {path:"main/summary.csv",data:"method,dataset,protocol,HOTA (%)\nours,DS-A,TrackEval-v1,49.830\n"},
     ]);
     const api=path+"/experiment-packages";
@@ -183,7 +184,7 @@ describe("run-scoped 报告绑定（M18.0）", () => {
     expect((await waitForTerminal(runId))["status"]).toBe("completed");
     const result=await stack.request("GET","/api/runs/"+runId+"/report");
     expect(result.body["report"]).toMatchObject({evidenceAudit:{runId,status:"partial",binding:{numeric:{id:"efs-0001"}},
-      numeric:{findings:[{file:expect.stringMatching(/^p1/),operandLocators:expect.arrayContaining([expect.any(String)])}]}}});
+      numeric:{findings:[{file:expect.stringMatching(/^p1/),operandLocators:expect.arrayContaining([expect.any(String)])},{code:"EXP_DELTA_WITHOUT_COMPARISON",severity:"major"}]}}});
   },60000);
 
   it("非 existing_paper_review run → 404；不存在的 run → 404；POST → 405", { timeout: 60_000 }, async () => {

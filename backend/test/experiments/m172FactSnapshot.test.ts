@@ -390,3 +390,12 @@ describe("核查对比绑定（M17.2 真实数据负例重放回归）", () => {
     expect(audit.findings[0]!.detail).toContain("ma_x 对 base");
   });
 });
+
+it("never credits another dataset, protocol or split for a coincidentally equal delta",()=>{
+  for(const other of [{dataset:"DS-B"},{protocol:"TrackEval-v2"},{split:"validation"}]){
+    const snapshot=snapshotOf([obs({split:"testing"}),base({split:"testing"}),obs({split:"testing",...other})]);
+    const audit=auditExperimentFacts([{file:"p1",content:Object.values(other)[0]+" 上，ours 与 base 的 HOTA 提升 2.58 个百分点。"}],snapshot,"valid");
+    expect(audit.consistent).toHaveLength(0);
+    expect(audit.findings).toMatchObject([{code:"EXP_DELTA_WITHOUT_COMPARISON",severity:"major"}]);
+  }
+});
