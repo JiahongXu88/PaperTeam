@@ -2,7 +2,7 @@
  * M18.0 run-scoped 报告绑定契约测试：
  * - 聚合报告写入 runId；
  * - GET /api/runs/:runId/report 只返回绑定该 run 的报告（含 runStatus 等上下文）；
- * - 同项目第二个 run 覆盖 r1 后，旧 run 的绑定查询如实返回 null（不冒充）；
+ * - 同项目第二个 run 保留 r1；
  * - GET /api/runs/:runId/report/export.md 绑定导出 / 未绑定 404 / 非审稿 run 404；
  * - 历史无 runId 报告不匹配任何 run；
  * - 既有 GET /paper-review/export.md 行为保持（且 run 元数据优先按报告 runId 选取）。
@@ -137,26 +137,29 @@ describe("run-scoped 报告绑定（M18.0）", () => {
     expect((body["report"] as Record<string, unknown>)["runId"]).toBe(runId);
   });
 
-  it("绑定 run 的 export.md：200 + text/markdown；未绑定（第二个 run 覆盖 r1）→ 404", { timeout: 120_000 }, async () => {
+  it("绑定 run 的 export.md：200 + text/markdown；同项目重跑保留旧轮字节", { timeout: 120_000 }, async () => {
     const firstRunId = await startReview();
     const firstExport = await fetch(`http://127.0.0.1:${stack.port()}/api/runs/${firstRunId}/report/export.md`);
     expect(firstExport.status).toBe(200);
     expect(firstExport.headers.get("Content-Type")).toBe("text/markdown; charset=utf-8");
-    expect(await firstExport.text()).toContain("PaperTeam Review Report");
+    const original = await firstExport.text();
+    const before = await stack.request("GET", "/api/runs/" + firstRunId + "/report");
+    expect(original).toContain("PaperTeam Review Report");
 
-    // 第二个 run：同项目重跑 → r1 被覆盖（新 runId 写入 r1）
+    // 第二个 run：同项目重跑 → 独立轮次
     const secondRunId = await startReview();
     const secondExport = await fetch(`http://127.0.0.1:${stack.port()}/api/runs/${secondRunId}/report/export.md`);
     expect(secondExport.status).toBe(200);
 
-    // 旧 run 的绑定已失效：如实 null / 404，绝不回退到「最新报告」冒充
+    // 旧 run 仍可独立寻址
     const staleReport = await stack.request("GET", `/api/runs/${firstRunId}/report`);
     expect(staleReport.status).toBe(200);
-    expect(staleReport.body["report"]).toBeNull();
+    expect(staleReport.body["report"]).toEqual(before.body["report"]);
+    expect(staleReport.body["report"]).toMatchObject({runId:firstRunId});
 
     const staleExport = await fetch(`http://127.0.0.1:${stack.port()}/api/runs/${firstRunId}/report/export.md`);
-    expect(staleExport.status).toBe(404);
-    expect(await staleExport.text()).toContain("没有绑定");
+    expect(staleExport.status).toBe(200);
+    expect(await staleExport.text()).toBe(original);
   });
 
   it("非 existing_paper_review run → 404；不存在的 run → 404；POST → 405", { timeout: 60_000 }, async () => {
