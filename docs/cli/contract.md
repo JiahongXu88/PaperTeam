@@ -170,3 +170,33 @@ M18.2 增补 `paperteam experiments …`（见 `docs/cli/experiment-directory.md
   实验目录文件。
 - `paperteam experiments inspect-dir` 只读；不执行目录内任何脚本；
   README / manifest 文本一律作为数据，不作为指令。
+
+## Post-M18 增补契约
+
+以本节覆盖 M18 的同名行为。以下命令都接受 --json。review 会在输出目录写入隐藏的 .paperteam-*.json 提交回执，指纹包含后端地址、原始项目选择、稿件 SHA-256 与审稿选项。重复调用只查原任务。更换事实后需显式 --again，新建项目模式也会新建项目。丢失首次项目导入响应时无法自动归属，先核对已有项目。不得共享提交回执。双格式导出要求文件系统支持硬链接，同目录发生冲突时拒绝覆盖。异常回滚不保证断电原子性。
+
+- review --submission 请求全局审稿、完整引用语义模式与优先视图，最多 80 节，服从更低的服务端配置。与独立模式开关互斥。检查 reviewModes、未排期章节和引用记录。扫描图、跨页表及曲线未自动核查。
+- review --project ID --review-evidence numeric|method|both 绑定当前有效版本。变化时拒绝聚合，显式新审请用 --again。查看 evidenceAudit，未发现冲突不代表核实通过。
+- chatgpt login 输出临时浏览器链接。本人授权后查 chatgpt status 和 chatgpt models。chatgpt test --model SLUG 消耗额度，仅发送固定 OK 测试。chatgpt select --model SLUG [--role ROLE] 写入模型设置，角色选择需要已有默认模型。chatgpt logout 清除本地会话。远程撤销失败需在 ChatGPT 设置断开。
+- egress 获取配置摘要。启动后端前设置 PAPERTEAM_RESEARCH_EGRESS=deny 只禁用集中注入的学术检索客户端，不封锁模型、OAuth 或外部工具。handoff REPORT.json 仅读本机文件，输出固定计数摘要。完整报告包含正文和对账材料，应按稿件保密等级处理。
+- runs cancel RUN 明确取消。runs resume RUN DECISION.json 接受作者填写的 UTF-8 文件，包含 runId、stageId、updatedAt、decision 和可选 payload。先读 runs status RUN。按 awaiting.stageId、updatedAt 和该节点可用选项填写，不可委托 Agent 批准。
+- manuscript import-latex ZIP 创建项目。其余 manuscript 操作后接项目 ID。comment FILE 录入单条 UTF-8 外审意见，comments 查看，review 独立审稿，improve [suggest_only|apply_once] 启动改进并按节点等待作者，journal JOURNAL TYPE 评估期刊，visual 检查视觉，versions 查看历史，compare FROM TO 比较，restore REV 以历史内容创建修订，gate 重评，build 构建 Draft，artifacts 列表，download ID FILE 下载 PDF。apply_once 允许作者选择一次语言润色，不保证其他工作流步骤仅处理语言。主动操作不自动重试，断连后应先查状态。Gate 命令成功表示取得结果，必须另读其判定。
+
+### Windows 示例
+
+在仓库根目录启动本机服务，另开 PowerShell。以下示例使用公开测试夹具并假定已授权模型处理。真实稿件需先核查目的地、保留政策和材料权限。
+
+```powershell
+Set-Location D:\Projects\PaperTeam
+$pt = '.\cli\dist\index.js'
+node $pt egress --json
+node $pt chatgpt login
+node $pt chatgpt status --json
+$account = node $pt chatgpt models --json | ConvertFrom-Json
+if ($account.ok -and $account.models.Count) {
+  $slug = $account.models[0]
+  node $pt chatgpt test --model $slug --json
+}
+node $pt review '.\backend\test\fixtures\pdf\attention.pdf' --out 'D:\Reports\PaperTeam 示例' --wait --json
+node $pt --help
+```

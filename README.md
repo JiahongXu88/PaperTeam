@@ -343,3 +343,9 @@ node cli/dist/index.js chatgpt logout
 ```
 
 Replace placeholders and omit optional brackets. Keep the login URL private. Tokens live in local runtime/pi/agent/auth.json. Exclude the entire agent directory from sharing, backups and host migration. Requests send prompts, manuscript context and tool results to OpenAI. Responses use store=false, which does not guarantee zero retention. No real-account acceptance yet. See [engineering notes](docs/research/post-m18-delivery.md).
+
+### Review and manuscript commands
+
+See the [CLI contract](docs/cli/contract.md) and run node cli/dist/index.js --help. Reusing the same review request and output directory resumes the original run. Use --again for a new review. The --submission preset requests a global pass, full citation mode and priority findings with up to 80 sections. Check coverage before relying on it. For an existing project, --review-evidence numeric, method or both pins current author-confirmed inputs. Visual interpretation and unrestricted claim verification remain outside this preset.
+
+Use chatgpt test --model SLUG only after consent. It sends a fixed connectivity prompt and consumes allowance. The manuscript commands cover LaTeX ZIP import, external comments, review, controlled improvement, journal assessment, visual checks, version comparison and restoration, Gate, Draft and PDF download. Author decisions remain mandatory. The egress command reports configuration. PAPERTEAM_RESEARCH_EGRESS=deny blocks only the injected research client. Use handoff with a local JSON review report for a count-only summary.

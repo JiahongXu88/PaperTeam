@@ -1,0 +1,780 @@
+{
+  "head": "b173c50320e292da5f310cc590b0c71418446abc",
+  "items": [
+    {
+      "id": "A1",
+      "area": "检索",
+      "task": "计划与多轮学术检索",
+      "core": true,
+      "group": 0,
+      "weight": 3,
+      "status": "COMPLETE",
+      "score": 1,
+      "level": 1
+    },
+    {
+      "id": "A2",
+      "area": "检索",
+      "task": "Web与学术源失败降级",
+      "core": true,
+      "group": 0,
+      "weight": 2,
+      "status": "PARTIAL",
+      "score": 0.5,
+      "level": 1
+    },
+    {
+      "id": "A3",
+      "area": "检索",
+      "task": "去重与限速",
+      "core": true,
+      "group": 0,
+      "weight": 2,
+      "status": "COMPLETE",
+      "score": 1,
+      "level": 1
+    },
+    {
+      "id": "A4",
+      "area": "检索",
+      "task": "元数据与全文筛选",
+      "core": true,
+      "group": 0,
+      "weight": 2,
+      "status": "PARTIAL",
+      "score": 0.5,
+      "level": 1
+    },
+    {
+      "id": "A5",
+      "area": "检索",
+      "task": "DOI及引用身份核验",
+      "core": true,
+      "group": 0,
+      "weight": 3,
+      "status": "PARTIAL",
+      "score": 0.5,
+      "level": 2
+    },
+    {
+      "id": "B1",
+      "area": "证据",
+      "task": "PDF解析和块定位",
+      "core": true,
+      "group": 0,
+      "weight": 3,
+      "status": "COMPLETE",
+      "score": 1,
+      "level": 3
+    },
+    {
+      "id": "B2",
+      "area": "证据",
+      "task": "OCR表格公式图像提取",
+      "core": true,
+      "group": 0,
+      "weight": 2,
+      "status": "PARTIAL",
+      "score": 0.5,
+      "level": 1
+    },
+    {
+      "id": "B3",
+      "area": "证据",
+      "task": "分块索引与重排",
+      "core": true,
+      "group": 0,
+      "weight": 2,
+      "status": "PARTIAL",
+      "score": 0.5,
+      "level": 2
+    },
+    {
+      "id": "B4",
+      "area": "证据",
+      "task": "论断落证与来源状态",
+      "core": true,
+      "group": 0,
+      "weight": 3,
+      "status": "COMPLETE",
+      "score": 1,
+      "level": 2
+    },
+    {
+      "id": "B5",
+      "area": "证据",
+      "task": "缺口定向补证",
+      "core": true,
+      "group": 0,
+      "weight": 2,
+      "status": "COMPLETE",
+      "score": 1,
+      "level": 1
+    },
+    {
+      "id": "C1",
+      "area": "创作",
+      "task": "综述矩阵综合到PDF",
+      "core": true,
+      "group": 0,
+      "weight": 3,
+      "status": "COMPLETE",
+      "score": 1,
+      "level": 1
+    },
+    {
+      "id": "C2",
+      "area": "创作",
+      "task": "研究计划与缺实验暂停恢复",
+      "core": true,
+      "group": 0,
+      "weight": 3,
+      "status": "COMPLETE",
+      "score": 1,
+      "level": 1
+    },
+    {
+      "id": "C3",
+      "area": "创作",
+      "task": "分节写作和长文一致性",
+      "core": true,
+      "group": 0,
+      "weight": 3,
+      "status": "PARTIAL",
+      "score": 0.5,
+      "level": 2
+    },
+    {
+      "id": "C4",
+      "area": "创作",
+      "task": "学位论文多来源裁决与章节映射",
+      "core": true,
+      "group": 0,
+      "weight": 2,
+      "status": "COMPLETE",
+      "score": 1,
+      "level": 1
+    },
+    {
+      "id": "C5",
+      "area": "创作",
+      "task": "学位论文事实门与编译",
+      "core": true,
+      "group": 0,
+      "weight": 2,
+      "status": "PARTIAL",
+      "score": 0.5,
+      "level": 1
+    },
+    {
+      "id": "C6",
+      "area": "创作",
+      "task": "LaTeX预览和最终产物",
+      "core": true,
+      "group": 0,
+      "weight": 2,
+      "status": "COMPLETE",
+      "score": 1,
+      "level": 1
+    },
+    {
+      "id": "C7",
+      "area": "创作",
+      "task": "数据驱动矢量图与插入",
+      "core": true,
+      "group": 0,
+      "weight": 2,
+      "status": "COMPLETE",
+      "score": 1,
+      "level": 1
+    },
+    {
+      "id": "D1",
+      "area": "审稿",
+      "task": "PDF只读导入",
+      "core": true,
+      "group": 2,
+      "weight": 3,
+      "status": "COMPLETE",
+      "score": 1,
+      "level": 3
+    },
+    {
+      "id": "D2",
+      "area": "审稿",
+      "task": "全文覆盖与定位",
+      "core": true,
+      "group": 2,
+      "weight": 3,
+      "status": "PARTIAL",
+      "score": 0.5,
+      "level": 2
+    },
+    {
+      "id": "D3",
+      "area": "审稿",
+      "task": "按run导出双格式",
+      "core": true,
+      "group": 2,
+      "weight": 2,
+      "status": "COMPLETE",
+      "score": 1,
+      "level": 3
+    },
+    {
+      "id": "D4",
+      "area": "审稿",
+      "task": "方法实验创新论证独立审稿",
+      "core": true,
+      "group": 3,
+      "weight": 3,
+      "status": "PARTIAL",
+      "score": 0.5,
+      "level": 2
+    },
+    {
+      "id": "D5",
+      "area": "审稿",
+      "task": "引用语义核查",
+      "core": true,
+      "group": 3,
+      "weight": 3,
+      "status": "PARTIAL",
+      "score": 0.5,
+      "level": 2
+    },
+    {
+      "id": "D6",
+      "area": "审稿",
+      "task": "风格与防御性措辞诊断",
+      "core": true,
+      "group": 3,
+      "weight": 2,
+      "status": "PARTIAL",
+      "score": 0.5,
+      "level": 2
+    },
+    {
+      "id": "D7",
+      "area": "审稿",
+      "task": "图表审查与版式边界",
+      "core": true,
+      "group": 3,
+      "weight": 2,
+      "status": "PARTIAL",
+      "score": 0.5,
+      "level": 2
+    },
+    {
+      "id": "D8",
+      "area": "审稿",
+      "task": "目标期刊规则与转意见",
+      "core": true,
+      "group": 6,
+      "weight": 2,
+      "status": "COMPLETE",
+      "score": 1,
+      "level": 2
+    },
+    {
+      "id": "D9",
+      "area": "审稿",
+      "task": "经验对标与投稿偏好",
+      "core": true,
+      "group": 6,
+      "weight": 1,
+      "status": "COMPLETE",
+      "score": 1,
+      "level": 2
+    },
+    {
+      "id": "E1",
+      "area": "修订",
+      "task": "PDF重建与LaTeX工程编辑",
+      "core": true,
+      "group": 5,
+      "weight": 3,
+      "status": "PARTIAL",
+      "score": 0.5,
+      "level": 2
+    },
+    {
+      "id": "E2",
+      "area": "修订",
+      "task": "外审意见与计划确认",
+      "core": true,
+      "group": 5,
+      "weight": 2,
+      "status": "COMPLETE",
+      "score": 1,
+      "level": 1
+    },
+    {
+      "id": "E3",
+      "area": "修订",
+      "task": "定向补丁与范围约束",
+      "core": true,
+      "group": 5,
+      "weight": 3,
+      "status": "COMPLETE",
+      "score": 1,
+      "level": 2
+    },
+    {
+      "id": "E4",
+      "area": "修订",
+      "task": "数值事实和引用保持",
+      "core": true,
+      "group": 5,
+      "weight": 3,
+      "status": "PARTIAL",
+      "score": 0.5,
+      "level": 2
+    },
+    {
+      "id": "E5",
+      "area": "修订",
+      "task": "定向润色并减少冗余",
+      "core": true,
+      "group": 5,
+      "weight": 2,
+      "status": "PARTIAL",
+      "score": 0.5,
+      "level": 2
+    },
+    {
+      "id": "E6",
+      "area": "修订",
+      "task": "逐条关闭与复审",
+      "core": true,
+      "group": 6,
+      "weight": 3,
+      "status": "PARTIAL",
+      "score": 0.5,
+      "level": 1
+    },
+    {
+      "id": "E7",
+      "area": "修订",
+      "task": "版本比较和恢复",
+      "core": true,
+      "group": 6,
+      "weight": 2,
+      "status": "COMPLETE",
+      "score": 1,
+      "level": 2
+    },
+    {
+      "id": "E8",
+      "area": "修订",
+      "task": "双终态与最终导出",
+      "core": true,
+      "group": 6,
+      "weight": 3,
+      "status": "COMPLETE",
+      "score": 1,
+      "level": 2
+    },
+    {
+      "id": "F1",
+      "area": "实验",
+      "task": "目录ZIP安全导入",
+      "core": true,
+      "group": 4,
+      "weight": 3,
+      "status": "COMPLETE",
+      "score": 1,
+      "level": 3
+    },
+    {
+      "id": "F2",
+      "area": "实验",
+      "task": "结构化解析与角色识别",
+      "core": true,
+      "group": 4,
+      "weight": 2,
+      "status": "PARTIAL",
+      "score": 0.5,
+      "level": 2
+    },
+    {
+      "id": "F3",
+      "area": "实验",
+      "task": "冲突和作者决策",
+      "core": true,
+      "group": 4,
+      "weight": 3,
+      "status": "COMPLETE",
+      "score": 1,
+      "level": 2
+    },
+    {
+      "id": "F4",
+      "area": "实验",
+      "task": "冻结数值与方法快照",
+      "core": true,
+      "group": 4,
+      "weight": 3,
+      "status": "COMPLETE",
+      "score": 1,
+      "level": 2
+    },
+    {
+      "id": "F5",
+      "area": "实验",
+      "task": "写作与门禁消费实验约束",
+      "core": true,
+      "group": 4,
+      "weight": 3,
+      "status": "PARTIAL",
+      "score": 0.5,
+      "level": 2
+    },
+    {
+      "id": "F6",
+      "area": "实验",
+      "task": "指定项目PDF按快照核验",
+      "core": false,
+      "group": 4,
+      "weight": 3,
+      "status": "PARTIAL",
+      "score": 0.5,
+      "level": 2
+    },
+    {
+      "id": "F7",
+      "area": "实验",
+      "task": "核验报告绑定证据版本和覆盖",
+      "core": false,
+      "group": 4,
+      "weight": 2,
+      "status": "PARTIAL",
+      "score": 0.5,
+      "level": 2
+    },
+    {
+      "id": "G1",
+      "area": "运行",
+      "task": "Pi与角色模型路由",
+      "core": true,
+      "group": 0,
+      "weight": 3,
+      "status": "COMPLETE",
+      "score": 1,
+      "level": 1
+    },
+    {
+      "id": "G2",
+      "area": "运行",
+      "task": "工具权限与项目隔离",
+      "core": true,
+      "group": 0,
+      "weight": 3,
+      "status": "PARTIAL",
+      "score": 0.5,
+      "level": 2
+    },
+    {
+      "id": "G3",
+      "area": "运行",
+      "task": "上下文预算压缩",
+      "core": true,
+      "group": 0,
+      "weight": 2,
+      "status": "PARTIAL",
+      "score": 0.5,
+      "level": 2
+    },
+    {
+      "id": "G4",
+      "area": "运行",
+      "task": "结构化修复与有限重试",
+      "core": true,
+      "group": 0,
+      "weight": 2,
+      "status": "COMPLETE",
+      "score": 1,
+      "level": 1
+    },
+    {
+      "id": "G5",
+      "area": "运行",
+      "task": "队列并发与状态恢复",
+      "core": true,
+      "group": 0,
+      "weight": 3,
+      "status": "PARTIAL",
+      "score": 0.5,
+      "level": 2
+    },
+    {
+      "id": "G6",
+      "area": "运行",
+      "task": "超时取消与重试",
+      "core": true,
+      "group": 1,
+      "weight": 2,
+      "status": "PARTIAL",
+      "score": 0.5,
+      "level": 2
+    },
+    {
+      "id": "G7",
+      "area": "运行",
+      "task": "事件重连与任务查询",
+      "core": true,
+      "group": 1,
+      "weight": 2,
+      "status": "COMPLETE",
+      "score": 1,
+      "level": 3
+    },
+    {
+      "id": "G8",
+      "area": "运行",
+      "task": "用量成本与诊断",
+      "core": true,
+      "group": 0,
+      "weight": 1,
+      "status": "PARTIAL",
+      "score": 0.5,
+      "level": 2
+    },
+    {
+      "id": "H1",
+      "area": "产品",
+      "task": "本地安装配置与诊断",
+      "core": true,
+      "group": 1,
+      "weight": 3,
+      "status": "COMPLETE",
+      "score": 1,
+      "level": 3
+    },
+    {
+      "id": "H2",
+      "area": "产品",
+      "task": "任意目录CLI与机器契约",
+      "core": true,
+      "group": 1,
+      "weight": 2,
+      "status": "COMPLETE",
+      "score": 1,
+      "level": 3
+    },
+    {
+      "id": "H3",
+      "area": "产品",
+      "task": "Web项目与人工确认",
+      "core": true,
+      "group": 0,
+      "weight": 2,
+      "status": "COMPLETE",
+      "score": 1,
+      "level": 2
+    },
+    {
+      "id": "H4",
+      "area": "产品",
+      "task": "既有项目复用与异步管理",
+      "core": true,
+      "group": 1,
+      "weight": 2,
+      "status": "PARTIAL",
+      "score": 0.5,
+      "level": 3
+    },
+    {
+      "id": "H5",
+      "area": "产品",
+      "task": "本地存储与隐私边界",
+      "core": true,
+      "group": 7,
+      "weight": 3,
+      "status": "PARTIAL",
+      "score": 0.5,
+      "level": 1
+    },
+    {
+      "id": "H6",
+      "area": "产品",
+      "task": "构建CI与容器部署",
+      "core": true,
+      "group": 0,
+      "weight": 1,
+      "status": "PARTIAL",
+      "score": 0.5,
+      "level": 1
+    },
+    {
+      "id": "I1",
+      "area": "质量",
+      "task": "确定性门禁与模型意见分层",
+      "core": true,
+      "group": 0,
+      "weight": 3,
+      "status": "COMPLETE",
+      "score": 1,
+      "level": 2
+    },
+    {
+      "id": "I2",
+      "area": "质量",
+      "task": "独立标签校准误报漏报",
+      "core": false,
+      "group": 3,
+      "weight": 3,
+      "status": "UNKNOWN",
+      "score": null,
+      "level": 0
+    },
+    {
+      "id": "I3",
+      "area": "质量",
+      "task": "真实代表稿授权验收与复现",
+      "core": false,
+      "group": 7,
+      "weight": 3,
+      "status": "UNKNOWN",
+      "score": null,
+      "level": 0
+    }
+  ],
+  "domains": [
+    "核心",
+    "安装与任务",
+    "导入与报告",
+    "独立审稿",
+    "实验核验",
+    "受控修订",
+    "复审与交付",
+    "验收隐私"
+  ],
+  "domainWeights": [
+    0,
+    10,
+    15,
+    20,
+    20,
+    15,
+    15,
+    5
+  ],
+  "metrics": {
+    "核心": [
+      100,
+      131,
+      0,
+      90,
+      20,
+      0
+    ],
+    "投稿": [
+      67.38762882,
+      100,
+      7.11538462,
+      83.98601399,
+      20.71471292,
+      0
+    ],
+    "核心等权": [
+      41,
+      54,
+      0,
+      36,
+      8,
+      0
+    ],
+    "投稿域内等权": [
+      68.03571429,
+      100,
+      6.5,
+      85,
+      20.85714286,
+      0
+    ]
+  },
+  "columns": [
+    "earned",
+    "total",
+    "unknown",
+    "V2+",
+    "V3+",
+    "V4"
+  ],
+  "cli": {
+    "reachable": 26,
+    "operations": 26,
+    "additions": [
+      {
+        "operation": "cancel",
+        "exposed": true,
+        "probe": "cancel"
+      },
+      {
+        "operation": "resume",
+        "exposed": true,
+        "probe": "stale rejected then cancel only"
+      },
+      {
+        "operation": "import-latex",
+        "exposed": true,
+        "probe": "ZIP"
+      },
+      {
+        "operation": "external comment",
+        "exposed": true,
+        "probe": "text file"
+      },
+      {
+        "operation": "improvement",
+        "exposed": true,
+        "probe": "apply_once to HITL only"
+      },
+      {
+        "operation": "journal",
+        "exposed": true,
+        "probe": "CJIG"
+      },
+      {
+        "operation": "visual",
+        "exposed": true,
+        "probe": "endpoint only"
+      },
+      {
+        "operation": "compare",
+        "exposed": true,
+        "probe": "edited revision"
+      },
+      {
+        "operation": "restore",
+        "exposed": true,
+        "probe": "byte comparison"
+      },
+      {
+        "operation": "gate",
+        "exposed": true,
+        "probe": "before and after review"
+      },
+      {
+        "operation": "draft",
+        "exposed": true,
+        "probe": "local TeX"
+      },
+      {
+        "operation": "download",
+        "exposed": true,
+        "probe": "PDF signature"
+      }
+    ],
+    "scope": "API operation reachability, including partial workflows. Inherits 14 baseline operations. No inference of approval or scientific success."
+  },
+  "baseline": "a08b4985769df06abdabf64ec9ffe7f817a3fc9a",
+  "scope": "Implementation snapshot. Unchanged evidence levels inherited from baseline. No V4 validation.",
+  "additional": {
+    "ChatGPT plan": "PARTIAL",
+    "aggregate handoff": "PARTIAL",
+    "review benchmark": "PARTIAL",
+    "submission preset": "PARTIAL"
+  }
+}

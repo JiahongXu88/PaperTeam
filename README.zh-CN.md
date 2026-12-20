@@ -293,3 +293,9 @@ node cli/dist/index.js chatgpt logout
 ```
 
 授权链接请保密。凭据存放在 runtime/pi/agent/auth.json，分享、备份和跨机迁移时排除整个 agent 目录。使用订阅会将提示、稿件上下文及工具结果发送给 OpenAI。store=false 不保证零保留。真实账号验收待完成。[工程记录](docs/research/post-m18-delivery.md)
+
+### 审稿与稿件命令
+
+见 [CLI 契约](docs/cli/contract.md) 和 node cli/dist/index.js --help。相同请求和输出目录默认恢复原 run，重新审稿使用 --again。--submission 请求全局、引用语义 full 和优先视图，最多 80 节，请检查实际覆盖。已有项目可用 --review-evidence numeric、method 或 both 绑定当前作者确认材料。视觉解读和全部断言核验仍待完成。
+
+本人授权后才使用 chatgpt test --model SLUG，固定连接测试会消耗额度。manuscript 子命令支持 LaTeX ZIP 导入、外审意见、审稿、受控改进、期刊评估、视觉检查、版本比较与恢复、Gate、Draft 和 PDF 下载。作者决定仍须本人完成。egress 查看配置，PAPERTEAM_RESEARCH_EGRESS=deny 只限制集中注入的研究客户端。handoff 从本地审稿 JSON 生成计数摘要。
