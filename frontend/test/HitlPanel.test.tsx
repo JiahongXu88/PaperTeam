@@ -210,6 +210,15 @@ describe("HitlPanel：payload 渲染（统一 shell，按 stageId 差异化）",
     }));
   });
 
+  it("学位论文确认展示主线与范围风险", () => {
+    renderHitl(hitlRunFixture({
+      currentStage:"hitl.outline_confirm",
+      awaiting:{stageId:"hitl.outline_confirm", prompt:"核对结构", options:["cancel"],
+        payload:{storyline:{narrative:"合成研究主线",scopeConcerns:["缺少对照章节"]}}},
+    }));
+    expect(screen.getByTestId("thesis-outline-payload")).toHaveTextContent("缺少对照章节");
+  });
+
   it("大纲节点：标题 + 摘要 + 章节列表；动作只有 继续 / 提出修改意见 / 取消任务", async () => {
     renderHitl(
       hitlRunFixture({

@@ -584,8 +584,6 @@ function HitlPayload({
       return <StylePolishPayload payload={payload} selected={styleSelection?.selected ?? []} onToggle={styleSelection?.onToggle ?? (() => {})} />;
     case "hitl.feasibility_confirm":
       return <FeasibilityPayload payload={payload} />;
-    case "hitl.outline_confirm":
-      return <OutlinePayload payload={payload} />;
     case "hitl.plan_confirm": {
       const level = typeof payload["feasibilityLevel"] === "string" ? payload["feasibilityLevel"] : undefined;
       if (level === undefined && (planConfirm === undefined || planConfirm.items.length === 0)) return null;
