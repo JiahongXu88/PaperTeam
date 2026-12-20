@@ -11,7 +11,6 @@
  *   （CI 无样本 → skip，不伪造通过）。
  */
 
-import { existsSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { readFile } from "node:fs/promises";
@@ -24,7 +23,7 @@ import type { VenueGuidelineArtifact } from "../../src/target/guidelineTypes.js"
 
 const execFileAsync = promisify(execFile);
 const FIXTURE_PATH = resolve(import.meta.dirname, "fixtures", "cjigPdfReferenceStats.json");
-const SAMPLES_DIR = "D:\\PaperTeamData\\M15\\M15_15\\phase-b\\samples";
+const SAMPLES_DIR = process.env["PAPERTEAM_CJIG_SAMPLES_DIR"]?.trim() ?? "";
 
 interface FixtureEntry {
   number: number | null;
@@ -132,7 +131,7 @@ describe("CJIG 7 份 PDF 参考文献统计回归（M15.16 fixture）", () => {
   });
 });
 
-describe.skipIf(!existsSync(SAMPLES_DIR))("CJIG PDF 本地对拍（样本存在时重跑生产链路）", () => {
+describe.skipIf(!SAMPLES_DIR)("CJIG PDF 本地对拍（样本存在时重跑生产链路）", () => {
   it("代表样本（case-R author-year / 200544 DOI 缺失形态）重提取统计与 fixture 一致", async () => {
     const { assemblePaper } = await import("../../src/paper/sectionChunking.js");
     const { PyMuPdfParser } = await import("../../src/paper/PdfParser.js");
