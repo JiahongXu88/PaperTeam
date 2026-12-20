@@ -278,7 +278,7 @@ it("submission schedules section 41 while quick review records its omission",asy
   const stack=await startTestStack(runtime,{
     registerCleanup:fn=>cleanups.push(fn),
     paperParser:{...fakeParser,async parseFile():Promise<RawPdfExtraction>{
-      return {ok:true,parser:{id:"fake",version:"1"},pageCount:41,title:"Synthetic long document",
+      return {ok:true,parser:{id:"fake",version:"1"},pageCount:41,abstract:"",title:"Synthetic long document",
         toc:pages.map(n=>[1,"Topic "+n,n]),blocks:pages.map(page=>({page,text:("Topic "+page+" shows synthetic data. ").repeat(22)})),
         totalChars:24000,notes:[]};
     }},

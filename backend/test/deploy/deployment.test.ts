@@ -301,7 +301,8 @@ describe("M5.5 Linux 跨平台审计（源码）", () => {
     await walk(join(REPO, "backend", "src"));
     expect(files.length).toBeGreaterThan(50);
     const offenders: string[] = [];
-    for (const file of files) {
+    for (let i=0;i<files.length;i+=16) {
+      await Promise.all(files.slice(i,i+16).map(async file=>{
       const source = await readFile(file, "utf8");
       const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
       if (/cmd\.exe|powershell\.exe|spawn\("cmd"|spawn\("powershell"/i.test(code)) {
@@ -313,6 +314,7 @@ describe("M5.5 Linux 跨平台审计（源码）", () => {
       if (/["'`][A-Za-z]:\\\\/.test(code)) {
         offenders.push(`${file} (硬编码 Windows 盘符路径)`);
       }
+      }));
     }
     expect(offenders).toEqual([]);
     const latex = await read("backend/src/latex/LatexCompiler.ts");
