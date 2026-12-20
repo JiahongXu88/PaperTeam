@@ -14,6 +14,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import type { PdfParser, RawPdfExtraction } from "../../src/paper/PdfParser.js";
 import type { AgentRuntime, AgentTask, RunAgentInput } from "../../src/runtime/types.js";
+import { buildStoreZip } from "../helpers/storeZip.js";
 import { startTestStack, type TestStack } from "../helpers/testStack.js";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -70,7 +71,7 @@ const fakeParser: PdfParser = {
       abstract: "合成摘要。",
       toc: [[1, "Introduction", 1], [1, "References", 2]] as Array<[number, string, number]>,
       blocks: [
-        { page: 1, text: "Intro: synthetic content [1]. " + "x".repeat(600) },
+        { page: 1, text: "Intro: synthetic content [1]. 与基线 base 相比，ours 的 HOTA 提升了 2.6%。" + "x".repeat(600) },
         { page: 2, text: "[1] Synthetic Reference. 2026." },
       ],
       totalChars: 800,
@@ -161,6 +162,29 @@ describe("run-scoped 报告绑定（M18.0）", () => {
     expect(staleExport.status).toBe(200);
     expect(await staleExport.text()).toBe(original);
   });
+
+  it("binds current numeric evidence, rejects missing versions and locates a planted error", async () => {
+    const path = "/api/projects/"+projectId;
+    const start = (reviewEvidence:string)=>stack.request("POST",path+"/workflows",{kind:"existing_paper_review",reviewEvidence});
+    expect((await start("both")).status).toBe(400);
+    const zip=buildStoreZip([
+      {path:"baseline/summary.csv",data:"method,dataset,protocol,HOTA (%)\nbase,DS-A,TrackEval-v1,47.250\n"},
+      {path:"main/summary.csv",data:"method,dataset,protocol,HOTA (%)\nours,DS-A,TrackEval-v1,49.830\n"},
+    ]);
+    const api=path+"/experiment-packages";
+    const uploaded=await fetch("http://127.0.0.1:"+stack.port()+api,{method:"POST",headers:{"Content-Type":"application/zip","X-Package-Name":"fixture.zip"},body:zip});
+    expect(uploaded.status).toBe(201);
+    const id=((await uploaded.json()) as {package:{packageId:string}}).package.packageId;
+    expect((await stack.request("POST",api+"/"+id+"/confirm",{groupIds:["main","baseline"]})).status).toBe(200);
+    expect((await stack.request("POST",api+"/snapshots",{})).status).toBe(201);
+    const response=await start("numeric");
+    expect(response.status).toBe(202);
+    const runId=response.body["runId"] as string;
+    expect((await waitForTerminal(runId))["status"]).toBe("completed");
+    const result=await stack.request("GET","/api/runs/"+runId+"/report");
+    expect(result.body["report"]).toMatchObject({evidenceAudit:{runId,status:"partial",binding:{numeric:{id:"efs-0001"}},
+      numeric:{findings:[{file:expect.stringMatching(/^p1/),operandLocators:expect.arrayContaining([expect.any(String)])}]}}});
+  },60000);
 
   it("非 existing_paper_review run → 404；不存在的 run → 404；POST → 405", { timeout: 60_000 }, async () => {
     const created = await stack.request("POST", "/api/projects", { title: "非审稿项目", researchIdea: "idea" });

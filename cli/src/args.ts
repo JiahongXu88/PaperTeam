@@ -67,6 +67,7 @@ const VALUE_FLAGS: ReadonlySet<string> = new Set([
   "run",
   "timeout",
   "citation-semantic-mode",
+  "review-evidence",
   "global-review-mode",
   "package",
   "path",

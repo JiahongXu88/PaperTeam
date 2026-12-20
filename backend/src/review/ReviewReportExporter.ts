@@ -142,6 +142,7 @@ export interface ReviewExportInput {
   report: {
     round: number;
     generatedAt: string;
+    evidenceAudit?: {status:string;scope?:string;reason?:string};
     /** 本轮语义核验模式（off 时报告不携带语义统计；缺省按 full 解释——旧轮兼容） */
     citationSemanticMode?: CitationSemanticMode;
     paper: { title: string; pageCount?: number; sections?: number };
@@ -317,6 +318,11 @@ export class ReviewReportExporter {
       "",
     );
 
+    if (report.evidenceAudit) {
+      push("## 实验事实对账", "", report.evidenceAudit.scope ?? report.evidenceAudit.reason ?? "未知", "");
+      if (report.evidenceAudit.status === "partial")
+        push("~~~~json", JSON.stringify(report.evidenceAudit,null,2), "~~~~", "");
+    }
     // ---- 总体摘要 ----
     const bySeverity = report.review.bySeverity ?? {};
     // 结论状态：待视觉核查 / 审稿方声明未能核验 / 证据缺口各多少条（从逐条标记统计；

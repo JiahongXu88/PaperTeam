@@ -250,6 +250,7 @@ export async function createWorkflowRun(
    */
   kind: WorkflowKind | undefined,
   options: {
+    reviewEvidence?: string;
     citationSemanticMode?: CitationSemanticMode;
     stylePolicy?: StylePolicy;
     /** M11.1.4 topic_survey 的可选范围参数（随 run request 持久化） */
@@ -258,6 +259,7 @@ export async function createWorkflowRun(
 ): Promise<{ runId: string; status: string; workflowKind: WorkflowKind }> {
   return apiClient.post(`/api/projects/${encodeURIComponent(projectId)}/workflows`, {
     ...(kind !== undefined ? { kind } : {}),
+    ...(options.reviewEvidence ? {reviewEvidence:options.reviewEvidence} : {}),
     ...(options.citationSemanticMode !== undefined ? { citationSemanticMode: options.citationSemanticMode } : {}),
     ...(options.stylePolicy !== undefined && kind !== "existing_paper_review" ? { stylePolicy: options.stylePolicy } : {}),
     ...(options.survey !== undefined ? { ...options.survey } : {}),

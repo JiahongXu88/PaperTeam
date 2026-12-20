@@ -242,6 +242,7 @@ export function ReviewPanel({ projectId, workflowKind, onOpenTab }: { projectId:
   const startReview = useCreateWorkflowRun();
   const invalidateOutputs = useInvalidateReviewOutputs(projectId);
   // 语义核验模式（Review 高级选项）：每次进入默认关闭，不跨项目/会话沿用
+  const [reviewEvidence,setReviewEvidence]=useState("");
   const [semanticMode, setSemanticMode] = useState<CitationSemanticMode>("off");
   // M5.4 语言润色策略：只随「开始系统性改进」发送；快速 Review 只读，不发送
   const [stylePolicy, setStylePolicy] = useState<StylePolicy>("suggest_only");
@@ -299,6 +300,12 @@ export function ReviewPanel({ projectId, workflowKind, onOpenTab }: { projectId:
               </p>
             </div>
             <div className="review-start-controls">
+            <label>实验对账（当前有效版本）
+              <select value={reviewEvidence} onChange={event=>setReviewEvidence(event.target.value)}>
+                <option value="">不核查</option><option value="numeric">数值对比</option>
+                <option value="method">方法事实</option><option value="both">两者</option>
+              </select>
+            </label>
               <div className="action-row">
                 <button
                   type="button"
@@ -407,7 +414,7 @@ export function ReviewPanel({ projectId, workflowKind, onOpenTab }: { projectId:
               <button
                 type="button"
                 className="btn btn-primary"
-                onClick={() => startReview.mutate({ projectId, kind: "existing_paper_review", citationSemanticMode: semanticMode })}
+                onClick={() => startReview.mutate({ projectId, kind: "existing_paper_review", ...(reviewEvidence ? {reviewEvidence}:{}), citationSemanticMode: semanticMode })}
                 disabled={startReview.isPending || modelNotConfigured}
                 data-testid="start-review"
               >
@@ -732,6 +739,8 @@ function ReportBlock({
 
   return (
     <div className="review-report" data-testid="review-report">
+      {report.evidenceAudit && <details><summary>实验对账 · {report.evidenceAudit.scope ?? report.evidenceAudit.reason}</summary>
+        <pre>{JSON.stringify(report.evidenceAudit,null,2)}</pre></details>}
       <div className="review-summary">
         <ProgressRing value={review.sectionsReviewed} total={review.sectionsTotal} caption="章节完成" />
         <div className="review-summary-text">

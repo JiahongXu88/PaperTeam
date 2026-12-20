@@ -71,6 +71,7 @@ import {
   updateResearchLoopPolicy,
 } from "./agents/researchLoopPolicy.js";
 import { aggregateReviews } from "./review/ReviewAggregator.js";
+import { selectReviewEvidence } from "./review/reviewEvidence.js";
 import { ReviewReportExporter, contentDisposition } from "./review/ReviewReportExporter.js";
 import { buildSubmissionReadinessReport, renderSubmissionReadinessMarkdown } from "./target/TargetSubmissionReadinessService.js";
 import { REVIEW_PURPOSES, type ReviewPurpose } from "./review/reviewPurpose.js";
@@ -694,7 +695,15 @@ async function handleRequest(
     if (services.stack !== undefined && services.stack.corpusUpgrade.isUpgrading(projectId)) {
       throw new ProjectBusyError(`项目 ${projectId} 正在执行研究语料升级：完成后再次启动 run`);
     }
+    let evidenceBinding;
+    if (body["reviewEvidence"] !== undefined) {
+      if (kind !== "existing_paper_review" || !services.stack) throw new BusinessError("INVALID_REQUEST","仅 PDF 审稿可指定 reviewEvidence");
+      const {paperStore,experimentPackages}=services.stack;
+      evidenceBinding=(await selectReviewEvidence(projectId,body["reviewEvidence"],paperStore,experimentPackages,
+        await paperStore.loadDocument(projectId))).binding;
+    }
     const run = await services.orchestrator.createRun(projectId, kind, {
+      ...(evidenceBinding ? {evidenceBinding} : {}),
       ...(prompt !== undefined ? { prompt } : {}),
       // 语义核验模式：显式写入 request（新 run 缺省 off；读取端对缺字段的旧 run
       // 按 full 解释，两个默认值不共用同一条兜底路径）

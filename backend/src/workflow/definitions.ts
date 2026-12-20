@@ -273,6 +273,7 @@ import {
   normalizeSectionKey,
   type ClaimRepairDirective,
 } from "../review/claimGrounding.js";
+import { reconcileReviewEvidence } from "../review/reviewEvidence.js";
 import { auditExperimentFacts } from "../review/experimentFactAudit.js";
 import { auditMethodFacts, methodFactPatchViolations, type AuditText, type MethodFactAuditResult } from "../experiments/methodFacts.js";
 import { appendResultsTable, mentionedMetrics, renderSnapshotResultsTable, selectResultsSection } from "../experiments/resultsTable.js";
@@ -10570,6 +10571,8 @@ function reviewAggregateStage(services: WorkflowServices): StageSpec {
         runId: ctx.state.runId,
         generatedAt: new Date().toISOString(),
         citationSemanticMode,
+        evidenceAudit: await reconcileReviewEvidence(ctx.projectId,ctx.state.runId,ctx.state.request?.["evidenceBinding"],
+          services.paper.store,services.experimentPackages,document),
         exportSnapshot: {
           project: { title: project.title },
           document: document && {
