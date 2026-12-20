@@ -72,6 +72,13 @@ export class BackendClient {
     return this.request<T>("GET", path, { retryOnNetwork: true });
   }
 
+  async getPdf(path:string):Promise<Buffer> {
+    const response = await this.requestResponse("GET",path,{retryOnNetwork:true});
+    const bytes=Buffer.from(await response.arrayBuffer());
+    if(bytes.subarray(0,5).toString()!=="%PDF-") throw new CliError({code:"BACKEND_ERROR",message:"产物不是 PDF",exitCode:EXIT_FAILURE});
+    return bytes;
+  }
+
   async getText(path: string): Promise<string> {
     const response = await this.requestResponse("GET", path, { retryOnNetwork: true });
     return await response.text();

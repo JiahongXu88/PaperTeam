@@ -6,7 +6,8 @@
  * --json 模式 stdout 仅一个 JSON 对象（含错误）；诊断走 stderr。
  */
 
-import { BackendClient, resolveBaseUrl } from "./client.js";
+import { manuscript, changeRun } from "./commands/manuscript.js";
+import { ApiError, BackendClient, resolveBaseUrl } from "./client.js";
 import { CliError } from "./errors.js";
 import { buildError, createReporter, emitJsonResult, type JsonEnvelope } from "./output.js";
 import { hasFlag, parseArgs, optionalEnumFlag, optionalListFlag, optionalPositiveIntFlag, optionalStringFlag, requireStringFlag } from "./args.js";
@@ -41,6 +42,15 @@ const HELP = `paperteam ${VERSION} — PaperTeam 终端审稿与实验材料导�
       [--priority-view]         报告附 top-K 优先视图
       [--timeout <seconds>]     --wait 的本地等待上限（缺省 3600）
 
+  paperteam runs cancel <run-id> [--json]
+  paperteam runs resume <run-id> <author-decision.json> [--json]
+  paperteam manuscript import-latex <工程.zip> [--json]
+  paperteam manuscript comments|review|improve|visual|versions|gate|build|artifacts <project> [--json]
+  paperteam manuscript comment <project> <外审意见.txt> [--json]
+  paperteam manuscript journal <project> <journalId> <articleType> [--json]
+  paperteam manuscript compare <project> <from> <to> [--json]
+  paperteam manuscript restore <project> <revision> [--json]
+  paperteam manuscript download <project> <artifactId> <out.pdf> [--json]
   paperteam runs status <run-id> [--json]
   paperteam runs wait <run-id> [--json] [--timeout <seconds>]
   paperteam runs list --project <project-id> [--json]
@@ -204,8 +214,23 @@ async function dispatch(command: string, rest: readonly string[], interruptSigna
       return exitCode;
     }
 
+    case "manuscript":
+      return withClient(rest,new Set([]),async(client,_global,flags,args,reporter)=>{
+        const data=await manuscript(client,args);
+        reporter.info(JSON.stringify(data,null,2));
+        emitJsonIfRequested(flags,{schemaVersion:"1",command:"manuscript "+args[0],ok:true,error:null,data},reporter);
+        return 0;
+      });
     case "runs": {
       const [sub, ...subRest] = rest;
+      if (sub==="cancel" || sub==="resume") {
+        return withClient(subRest,new Set([]),async(client,_global,flags,args,reporter)=>{
+          const run=await changeRun(client,sub,args);
+          reporter.info(JSON.stringify(run,null,2));
+          emitJsonIfRequested(flags,{schemaVersion:"1",command:"runs "+sub,ok:true,error:null,run},reporter);
+          return 0;
+        });
+      }
       if (sub === "status" || sub === "wait") {
         return await withClient(subRest, sub === "wait" ? new Set(["timeout"]) : new Set([]), async (client, _global, flags, positionals, reporter) => {
           if (positionals.length !== 1) {
@@ -418,6 +443,10 @@ function emitJsonIfRequested(_flags: ReadonlyMap<string, string | true>, envelop
 
 function reportFailure(command: string, error: unknown, options: { json: boolean }): number {
   const reporter = createReporter(options.json);
+  if (error instanceof ApiError) {
+    return reportFailure(command,new CliError({code:"BACKEND_ERROR",message:error.message,exitCode:1,
+      detail:{backendCode:error.code,httpStatus:error.httpStatus}}),options);
+  }
   if (error instanceof CliError) {
     reporter.diag(`错误（${error.code}）：${error.message}`);
     if (error.hint !== undefined) {

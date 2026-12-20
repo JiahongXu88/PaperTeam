@@ -8,6 +8,7 @@
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
+import { buildDeterministicZip } from "../src/zip.js";
 import { createHash } from "node:crypto";
 import { access, writeFile, mkdir, copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -147,6 +148,53 @@ describe.skipIf(!e2eEnabled)("CLI 真实后端 E2E（scripted runtime）", () =>
     }
     expect([0, 1]).toContain(result.exitCode);
   }, 120_000);
+
+  it("CLI LaTeX project, external comment and version inventory",async()=>{
+    const archive=join(workDir,"中文 工程.zip");
+    const note=join(workDir,"外审 意见.txt");
+    await writeFile(archive,buildDeterministicZip([{path:"main.tex",data:Buffer.from("\\documentclass{article}\n\\title{Synthetic}\n\\begin{document}\n\\section{Introduction}\nA controlled synthetic fixture.\n\\end{document}\n")}]));
+    await writeFile(note,"Please simplify the introductory sentence.");
+    const invoke=async(...args:string[])=>{
+      const r=await runCli(["manuscript",...args,"--json"]);
+      expect(r.exitCode,r.stdout+r.stderr).toBe(0);
+      return JSON.parse(r.stdout).data;
+    };
+    const project=(await invoke("import-latex",archive)).project.id;
+    await invoke("comment",project,note);
+    expect((await invoke("comments",project)).instructions).toHaveLength(1);
+    await invoke("versions",project);
+    await invoke("artifacts",project);
+    await invoke("journal",project,"cjig","research");
+    if(process.env["PAPERTEAM_TEST_LOCAL_TEX"]==="1"){
+      const built=await invoke("build",project);
+      expect(built.draftArtifactId,JSON.stringify(built)).toBeTruthy();
+      const target=join(workDir,"下载 稿件.pdf");
+      await invoke("download",project,built.draftArtifactId,target);
+      expect((await readFile(target)).subarray(0,5).toString()).toBe("%PDF-");
+      await invoke("visual",project);
+    }
+    const rejected=await runCli(["manuscript","gate",project,"--json"]);
+    expect(JSON.parse(rejected.stdout).backendCode).toBe("INVALID_REQUEST");
+    await invoke("review",project);
+    await invoke("gate",project);
+    const versions=await invoke("versions",project);
+    const first=String(versions.current);
+    // Simulate an author saving an edit in the isolated synthetic working tree.
+    const tex=join(runtimeRoot,"projects",project,"manuscript","main.tex");
+    const original=await readFile(tex,"utf8");
+    await writeFile(tex,original.replace("controlled synthetic","revised synthetic"));
+    await invoke("review",project);
+    const after=await invoke("versions",project);
+    expect(after.current).toBeGreaterThan(versions.current);
+    await invoke("compare",project,first,String(after.current));
+    await invoke("restore",project,first);
+    const restored=await invoke("versions",project);
+    expect(restored.current).toBeGreaterThan(after.current);
+    expect(await readFile(tex,"utf8")).toBe(original);
+    const job=await invoke("improve",project);
+    const cancel=await runCli(["runs","cancel",job.runId,"--json"]);
+    expect(cancel.exitCode,cancel.stdout).toBe(0);
+  },90000);
 
   it("ChatGPT local registration and denied consent without external requests", async () => {
     const plan = async (op:string) => JSON.parse((await runCli(["chatgpt",op,"--json"])).stdout);
