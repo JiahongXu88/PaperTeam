@@ -10,7 +10,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { buildDeterministicZip } from "../src/zip.js";
 import { createHash } from "node:crypto";
-import { access, writeFile, mkdir, copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
+import { access, cp, writeFile, mkdir, copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -76,12 +76,17 @@ describe.skipIf(!e2eEnabled)("CLI 真实后端 E2E（scripted runtime）", () =>
   beforeAll(async () => {
     runtimeRoot = await mkdtemp(join(tmpdir(), "paperteam-cli-e2e-root-"));
     workDir = await mkdtemp(join(tmpdir(), "paperteam-cli-e2e-work-"));
-    cleanups.push(() => rm(runtimeRoot, { recursive: true, force: true }));
+    const initialRoot=runtimeRoot;
+    cleanups.push(() => rm(initialRoot, { recursive: true, force: true }));
     cleanups.push(() => rm(workDir, { recursive: true, force: true }));
     // 中文 + 空格文件名（真实 PDF 夹具字节）
     pdfPath = join(workDir, "合成 稿件.pdf");
     await copyFile(fixturePdf, pdfPath);
 
+    await startBackend();
+  }, 120_000);
+
+  async function startBackend() {
     // 空闲端口探测
     const probe = spawn(process.execPath, ["-e", "require('node:net').createServer().listen(0,'127.0.0.1',function(){console.log(this.address().port);process.exit(0);})"]);
     const portOutput = await new Promise<string>((resolvePromise) => {
@@ -130,7 +135,7 @@ describe.skipIf(!e2eEnabled)("CLI 真实后端 E2E（scripted runtime）", () =>
       }
       await new Promise((resolvePromise) => setTimeout(resolvePromise, 500));
     }
-  }, 120_000);
+  }
 
   it("doctor --json：真实后端 scripted runtime；临时 root 无模型配置时 model 检查如实 FAIL", async () => {
     const result = await runCli(["doctor", "--json"]);
@@ -266,6 +271,17 @@ describe.skipIf(!e2eEnabled)("CLI 真实后端 E2E（scripted runtime）", () =>
     const replaced = await runCli(["review", replacement, "--project", projectId, "--replace-paper",
       "--out", join(workDir, "replaced"), "--wait", "--json"]);
     expect(replaced.exitCode, replaced.stdout).toBe(0);
+    expect((await exp(projectId, "resume-out")).exitCode).toBe(0);
+    // Cold restore of this one synthetic project, without runtime/auth/models.
+    const oldRoot=runtimeRoot;
+    const restoredRoot=await mkdtemp(join(tmpdir(),"paperteam-restored-"));
+    cleanups.push(()=>rm(restoredRoot,{recursive:true,force:true}));
+    const stopped=new Promise<void>(resolve=>backend!.once("exit",()=>resolve()));
+    backend!.kill();
+    await stopped;
+    await cp(join(oldRoot,"projects",projectId),join(restoredRoot,"projects",projectId),{recursive:true});
+    runtimeRoot=restoredRoot;
+    await startBackend();
     expect((await exp(projectId, "resume-out")).exitCode).toBe(0);
     // 从另一个目录查询
     const otherDir = await mkdtemp(join(tmpdir(), "paperteam-cli-e2e-alt-"));
