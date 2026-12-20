@@ -754,6 +754,8 @@ export class ModelSettingsService {
     }
 
     const apiKey = input.apiKey;
+    if (provider === "paperteam-chatgpt" && apiKey !== undefined)
+      throw new BusinessError("INVALID_REQUEST","订阅仅允许使用本人 OAuth 授权");
     if (apiKey !== undefined) {
       if (apiKey.trim() === "") {
         throw new BusinessError(
@@ -962,6 +964,8 @@ export class ModelSettingsService {
       input.apiChannel ??
       effectiveApiChannel(provider, await this.store.load()) ??
       "coding_plan";
+    if (provider === "paperteam-chatgpt" && input.apiKey !== undefined)
+      throw new BusinessError("INVALID_REQUEST","订阅仅允许使用本人 OAuth 授权");
     let model = this.modelRuntime.getModel(provider, modelId);
     if (model === undefined) {
       return {
@@ -1011,7 +1015,7 @@ export class ModelSettingsService {
     const reasoning = testConnectionReasoning(model, options.customProvider === true);
 
     const startedAt = Date.now();
-    let message: { stopReason?: string; errorMessage?: string };
+    let message: { stopReason?: string; errorMessage?: string; content?: readonly {type:string;text?:string}[] };
     let aborted = false;
     const signal = AbortSignal.timeout(TEST_CONNECTION_TIMEOUT_MS);
     try {
@@ -1051,7 +1055,9 @@ export class ModelSettingsService {
       const hint = code === "THINKING_INCOMPATIBLE"
         ? "；探针对推理模型会携带 thinking 字段（未请求档位时为 disabled），该错误通常意味着当前网关没有支持 thinking 的渠道——可在自定义提供商中把该模型的 thinking 参数设为「不发送」后重试"
         : "";
-      const detail = redact(truncate(rawDetail, DETAIL_MAX_CHARS), [apiKey, ...this.knownSecrets()]) + hint;
+      const detail = provider === "paperteam-chatgpt"
+        ? (code === "RATE_LIMITED" ? "检查 ChatGPT 用量 https://chatgpt.com/settings/usage" : "ChatGPT 请求失败，请检查授权与模型选择")
+        : redact(truncate(rawDetail, DETAIL_MAX_CHARS), [apiKey, ...this.knownSecrets()]) + hint;
       this.log(
         `[model-settings] Test Connection 失败：${provider}/${modelId} ${logContext}` +
           ` code=${code} detail=${detail}（不打印请求体与 key）`,
@@ -1059,6 +1065,10 @@ export class ModelSettingsService {
       return { ok: false, provider, model: spec, code, detail };
     }
 
+    if (provider === "paperteam-chatgpt" && (stopReason !== "stop" ||
+        message.content?.filter(c=>c.type==="text").map(c=>c.text).join("").trim() !== "OK")) {
+      return {ok:false,provider,model:spec,code:"UNKNOWN",detail:"未收到预期的完整 OK 响应"};
+    }
     this.log(
       `[model-settings] Test Connection 成功：${provider}/${modelId} ${logContext}（${latencyMs}ms）`,
     );

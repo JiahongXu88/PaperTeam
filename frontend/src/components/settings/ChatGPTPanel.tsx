@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiClient } from "../../api/client.js";
 
@@ -30,6 +30,12 @@ export function ChatGPTPanel() {
     },
   });
   const data = status.data;
+  useEffect(() => {
+    if (data && !data.busy) {
+      setLink("");
+      void cache.invalidateQueries({ queryKey: ["model-settings"] });
+    }
+  }, [cache, data?.busy, data?.connected]);
   if (!data) return null;
   const locked = data.busy || action.isPending;
   return (

@@ -56,6 +56,7 @@ export function validateGrant(
   if (
     typeof scopes !== "string" ||
     !scopes.split(/\s+/).includes(direct) ||
+    !scopes.split(/\s+/).includes("resource.invoke") ||
     typeof token.access_token !== "string" ||
     !token.access_token ||
     typeof refresh !== "string" ||
@@ -81,6 +82,7 @@ export function callbackParams(
   const code = params.get("code");
   if (
     params.get("state") !== state ||
+    (params.has("iss") && params.get("iss") !== issuer) ||
     params.has("error") ||
     !code ||
     !client ||
@@ -293,7 +295,8 @@ export class ChatGPTPlan {
     };
   }
   async action(op: string) {
-    if (op === "status" || this.busy) return this.status();
+    if (op === "status") return this.status();
+    if (this.busy) return {...this.status(),problem:"LOGIN_OR_ACCOUNT_OPERATION_PENDING"};
     this.busy = true;
     this.problem = undefined;
     if (op === "login") {
@@ -313,7 +316,8 @@ export class ChatGPTPlan {
           this.busy = false;
           ready.resolve(undefined);
         });
-      return { ...this.status(), url: await ready.promise };
+      const url = await ready.promise;
+      return { ...this.status(), url };
     }
     try {
       if (op === "models") await this.discover();

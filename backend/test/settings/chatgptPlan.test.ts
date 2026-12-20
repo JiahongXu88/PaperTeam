@@ -46,6 +46,8 @@ it("isolates subscription from OpenAI API key, checks signed ID, discovers model
       .setSubject("test")
       .sign(privateKey);
     const model = pi.getModels("openai")[0]!;
+    let refreshed = false;
+    let limited = false;
     let revoked = false;
     vi.stubGlobal(
       "fetch",
@@ -59,6 +61,11 @@ it("isolates subscription from OpenAI API key, checks signed ID, discovers model
           });
         if (path === "/keys")
           return Response.json({ keys: [await exportJWK(publicKey)] });
+        if(path.endsWith("/token") && String(init.body).includes("grant_type=refresh_token")){
+          expect(String(init.body)).toContain("client_id=test-client");
+          refreshed=true;
+          return Response.json({access_token:"fixture-rotated",refresh_token:"fixture-renewed",expires_in:86400});
+        }
         if (path.endsWith("/token"))
           return Response.json({
             access_token: "fixture-access",
@@ -69,8 +76,9 @@ it("isolates subscription from OpenAI API key, checks signed ID, discovers model
           });
         if (path === "/v1/models") {
           expect(new Headers(init.headers).get("authorization")).toBe(
-            "Bearer fixture-access",
+            refreshed ? "Bearer fixture-rotated" : "Bearer fixture-access",
           );
+          if(limited) return new Response("",{status:429});
           return Response.json({
             models: [
               { slug: model.id, visibility: "list" },
@@ -112,6 +120,7 @@ it("isolates subscription from OpenAI API key, checks signed ID, discovers model
           );
         }
         if (path === "/revoke") {
+          expect(String(init.body)).toContain("token=fixture-renewed");
           revoked = true;
           return new Response("");
         }
@@ -137,6 +146,12 @@ it("isolates subscription from OpenAI API key, checks signed ID, discovers model
     expect(pi.getModel("paperteam-chatgpt", model.id)?.baseUrl).toBe(
       "https://api.openai.com/v1",
     );
+    await pi.getAuth("paperteam-chatgpt",{minOAuthValidityMs:7200000});
+    expect(refreshed).toBe(true);
+    limited=true;
+    expect(await plan.action("models")).toMatchObject({problem:"USAGE_LIMIT",connected:true});
+    limited=false;
+    expect(await plan.action("models")).toMatchObject({problem:undefined});
     const reply = await pi.completeSimple(
       pi.getModel("paperteam-chatgpt", model.id)!,
       {

@@ -25,6 +25,7 @@ const VERSION = "0.1.0";
 const HELP = `paperteam ${VERSION} — PaperTeam 终端审稿与实验材料导入
 
 用法：
+  paperteam chatgpt test --model <slug> [--json]  使用本人额度发送一次合成连接测试
   paperteam chatgpt select --model <slug> [--role <agent>] [--json]
   paperteam chatgpt login|status|models|logout [--json]
   paperteam egress [--json]
@@ -119,13 +120,20 @@ async function dispatch(command: string, rest: readonly string[], interruptSigna
     case "chatgpt":
       return await withClient(rest, new Set(["model","role"]), async (client, _global, flags, args, reporter) => {
         const op = args[0] ?? "status";
-        if (op === "select" && args.length === 1) {
+        if ((op === "select" || op === "test") && args.length === 1) {
           const id = requireStringFlag(flags,"model");
           const role = optionalStringFlag(flags,"role");
           const account = await client.postJson<{connected:boolean;models:string[]}>("/api/chatgpt/status",{});
           if (!account.connected || !account.models.includes(id)) throw new CliError({code:"USAGE",message:"请先登录并从 chatgpt models 选择模型",exitCode:2});
           const spec = "paperteam-chatgpt/"+id;
           const path = "/api/settings/model";
+          if (op==="test"){
+            const {result}=await client.postJson<{result:{ok:boolean;code?:string;latencyMs?:number}}>(path+"/test",{model:spec});
+            const summary={model:spec,latencyMs:result.latencyMs,usage:"https://chatgpt.com/settings/usage"};
+            reporter.info(JSON.stringify({...summary,ok:result.ok,code:result.code}));
+            emitJsonIfRequested(flags,{schemaVersion:"1",command:"chatgpt test",ok:result.ok,error:result.ok ? null : {code:result.code ?? "BACKEND_ERROR",message:"连接测试失败，请核对授权、模型及额度"},...summary},reporter);
+            return result.ok ? 0 : 1;
+          }
           const {settings} = await client.getJson<{settings:{model?:string;agents:{key:string;override?:string}[]}}>(path);
           if (role && (!settings.model || !settings.agents.some(a=>a.key===role)))
             throw new CliError({code:"USAGE",message:"需要默认模型与有效角色 "+settings.agents.map(a=>a.key).join(", "),exitCode:2});
